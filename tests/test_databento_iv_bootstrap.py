@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from datetime import date
+from unittest.mock import patch
 
 import pandas as pd
 
 from modules.databento_iv_bootstrap import (
+    bootstrap_eod_backwards,
     cbbo_df_to_option_day,
     estimate_cost_report,
     heuristic_eod_cbbo_cost,
     heuristic_full_session_cbbo_cost,
+    latest_weekday,
     parse_occ_symbol,
     render_cost_markdown,
+    trading_days,
 )
 
 
@@ -23,6 +27,11 @@ def test_parse_occ_symbol():
     assert p["expiration"] == date(2024, 11, 15)
     assert p["right"] == "put"
     assert abs(p["strike"] - 525.0) < 1e-9
+
+
+def test_latest_weekday_skips_weekend():
+    assert latest_weekday(date(2026, 11, 22)) == date(2026, 11, 20)  # Sun → Fri
+    assert latest_weekday(date(2026, 11, 20)) == date(2026, 11, 20)
 
 
 def test_cbbo_df_to_option_day_last_snapshot():
@@ -52,7 +61,8 @@ def test_cost_heuristics_eod_cheaper_than_full_session():
     assert full > eod * 10
 
 
-def test_estimate_report_markdown_without_api_key():
+def test_estimate_report_markdown_without_api_key(monkeypatch):
+    monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
     report = estimate_cost_report(
         ["SPY", "QQQ"],
         start=date(2019, 11, 10),
@@ -68,9 +78,11 @@ def test_estimate_report_markdown_without_api_key():
     assert report["budget_packs"]
     assert any(p["name"] == "core3_full_history" for p in report["budget_packs"])
     assert "Budget packs" in md
+    assert report["calibration"]["method"] == "heuristic"
 
 
-def test_phase1_full_history_needs_budget_pack():
+def test_phase1_full_history_needs_budget_pack(monkeypatch):
+    monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
     from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 
     report = estimate_cost_report(
@@ -87,3 +99,54 @@ def test_phase1_full_history_needs_budget_pack():
     assert len(packs["phase1_prefix_full_history"]["tickers"]) < len(PHASE1_OPTIONABLE_ETFS)
     assert "all_tickers_recent_window" in packs
     assert packs["all_tickers_recent_window"]["fits_budget"] is True
+
+
+def test_backwards_is_day_major_and_stops_on_budget():
+    """Newest day first; all tickers before older day; stop when day won't fit."""
+    start, end = date(2024, 1, 2), date(2024, 1, 5)  # Tue–Fri
+    tickers = ["SPY", "QQQ"]
+    spots = {
+        "SPY": {d: 100.0 for d in trading_days(start, end)},
+        "QQQ": {d: 200.0 for d in trading_days(start, end)},
+    }
+    pulled: list[tuple[str, date]] = []
+
+    def fake_cost(*, schema, symbols, start, end, stype_in="parent", api_key=None):
+        # $0.40 per ticker EOD window — one full day (2 tickers) fits $1, second does not.
+        return 0.4
+
+    def fake_atm(ticker, day, spot, api_key=None):
+        from modules.thetadata_iv_bootstrap import AtmIvRow
+
+        pulled.append((ticker, day))
+        return AtmIvRow(
+            as_of_date=day,
+            ticker=ticker,
+            atm_iv=0.2,
+            dte=30,
+            call_iv=0.2,
+            put_iv=0.2,
+            spot=spot,
+            call_strike=spot,
+            put_strike=spot,
+            call_mid=1.0,
+            put_mid=1.0,
+            source="test",
+        )
+
+    budget = [1.0]  # one full aligned day only
+    with patch(
+        "modules.databento_iv_bootstrap.spot_from_yfinance",
+        side_effect=lambda t, *a, **k: spots[t],
+    ), patch(
+        "modules.databento_iv_bootstrap.get_cost_usd", side_effect=fake_cost
+    ), patch(
+        "modules.databento_iv_bootstrap._atm_row_for_day", side_effect=fake_atm
+    ):
+        rows = bootstrap_eod_backwards(
+            tickers, start, end, budget_remaining=budget, pause_every=0
+        )
+
+    assert pulled == [("SPY", date(2024, 1, 5)), ("QQQ", date(2024, 1, 5))]
+    assert len(rows) == 2
+    assert abs(budget[0] - 0.2) < 1e-9

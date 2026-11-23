@@ -42,6 +42,130 @@ def calculate_sharpe_ratio(
     )
 
 
+def flat_period_risk_free(risk_free_rate: float, periods_per_year: float) -> float:
+    """Convert an annual risk-free rate into one holding-period return."""
+    return (1.0 + float(risk_free_rate)) ** (1.0 / float(periods_per_year)) - 1.0
+
+
+def _monthly_rf_series(rf_monthly: pd.Series) -> pd.Series:
+    values = pd.to_numeric(rf_monthly, errors="coerce")
+    if isinstance(values.index, pd.PeriodIndex):
+        idx = values.index
+    else:
+        idx = pd.to_datetime(values.index).to_period("M")
+    out = pd.Series(values.to_numpy(), index=idx, dtype=float)
+    return out.groupby(level=0).last().dropna()
+
+
+def average_ken_french_period_rf(
+    rf_monthly: Optional[pd.Series],
+    holding_start,
+    holding_end,
+    *,
+    fallback_annual: float,
+    periods_per_year: float,
+) -> tuple[float, str]:
+    """Holding-period risk-free return from the average Ken French monthly RF.
+
+    Months inside ``[holding_start, holding_end]`` are averaged, then that
+    average monthly rate is compounded across the calendar length of the
+    window. A window with no RF print returns the flat annual fallback on
+    the same horizon, and the source label ``"flat_fallback"``.
+    """
+    fallback = flat_period_risk_free(fallback_annual, periods_per_year)
+    if rf_monthly is None or len(rf_monthly) == 0:
+        return fallback, "flat_fallback"
+    rf = _monthly_rf_series(rf_monthly)
+    if rf.empty:
+        return fallback, "flat_fallback"
+    try:
+        start = pd.Period(pd.Timestamp(holding_start), freq="M")
+        end = pd.Period(pd.Timestamp(holding_end), freq="M")
+    except (TypeError, ValueError):
+        return fallback, "flat_fallback"
+    if pd.isna(start) or pd.isna(end) or end < start:
+        return fallback, "flat_fallback"
+    window = rf.loc[(rf.index >= start) & (rf.index <= end)]
+    if window.empty:
+        return fallback, "flat_fallback"
+    avg = float(window.mean())
+    if not np.isfinite(avg):
+        return fallback, "flat_fallback"
+    span = end - start
+    n_steps = int(span.n) if hasattr(span, "n") else int(span)
+    n_months = n_steps + 1
+    return float((1.0 + avg) ** n_months - 1.0), "ken_french"
+
+
+def holding_window_rf_series(
+    holding_start: pd.Series,
+    holding_end: pd.Series,
+    rf_monthly: Optional[pd.Series],
+    *,
+    fallback_annual: float,
+    periods_per_year: float,
+) -> tuple[pd.Series, str]:
+    """One compounded Ken French RF per holding window, plus a source label.
+
+    The label is ``ken_french`` when every window had an RF print,
+    ``flat_fallback`` when none did, and ``mixed`` otherwise.
+    """
+    values: list[float] = []
+    sources: list[str] = []
+    for start, end in zip(holding_start, holding_end):
+        rf, source = average_ken_french_period_rf(
+            rf_monthly,
+            start,
+            end,
+            fallback_annual=fallback_annual,
+            periods_per_year=periods_per_year,
+        )
+        values.append(rf)
+        sources.append(source)
+    if sources and all(source == "ken_french" for source in sources):
+        label = "ken_french"
+    elif any(source == "ken_french" for source in sources):
+        label = "mixed"
+    else:
+        label = "flat_fallback"
+    return pd.Series(values, index=getattr(holding_start, "index", None), dtype=float), label
+
+
+def calculate_sharpe_ratio_from_period_rf(
+    returns_series: pd.Series,
+    period_rf: pd.Series | float,
+    periods_per_year: float = 4.0,
+) -> float:
+    """Annualized Sharpe using a risk-free return matched to each period.
+
+    ``period_rf`` is the holding-period risk-free return (the average Ken
+    French monthly RF in that window, compounded). Excess return is
+    ``r_t - rf_t``. A constant ``period_rf`` matches ``calculate_sharpe_ratio``
+    for the annual rate that converts to that same period return. NaN
+    strategy returns are dropped. Empty input or zero excess volatility
+    returns 0.0.
+    """
+    if returns_series is None or len(returns_series) == 0:
+        return 0.0
+    rets = pd.to_numeric(returns_series, errors="coerce").astype(float)
+    if isinstance(period_rf, pd.Series):
+        rf = pd.to_numeric(period_rf, errors="coerce").astype(float)
+        if len(rf) == len(rets):
+            rf = pd.Series(rf.to_numpy(), index=rets.index)
+        else:
+            rf = rf.reindex(rets.index)
+    else:
+        rf = pd.Series(float(period_rf), index=rets.index, dtype=float)
+    aligned = pd.concat([rets.rename("r"), rf.rename("rf")], axis=1).dropna()
+    if aligned.empty:
+        return 0.0
+    excess = aligned["r"] - aligned["rf"]
+    std = float(excess.std())
+    if not np.isfinite(std) or std == 0.0:
+        return 0.0
+    return float(excess.mean() / std * np.sqrt(float(periods_per_year)))
+
+
 def annualized_volatility(returns_series: pd.Series, periods_per_year: float = 4.0) -> float:
     if returns_series is None or len(returns_series) == 0:
         return 0.0

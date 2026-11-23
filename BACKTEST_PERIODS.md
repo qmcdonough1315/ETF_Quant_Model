@@ -34,7 +34,10 @@ PYTHONPATH=. python3 run_options_sleeve_backtest.py --period HOLD_OUT --from-sup
 - **No tuned window overlaps `HOLD_OUT`.** Every `tune=True` period ends before `HOLD_OUT` starts (2024-07-31). `FULL` and `THEME_3_6` end **2024-06-30**. `assert_tune_periods_precede_hold_out()` runs when `config.py` is imported.
 - If universe coverage is thin before ~2019, skip or annotate `VOL_18`; prefer `FULL` start when ≥80% of traded names have returns.
 - Headline research-card equity cost: **5 bps** one-way (`RESEARCH_EQUITY_COST_BPS_ONE_WAY`). Sensitivity ladder remains **0 / 5 / 10** via `--cost-sensitivity`.
+- `BACKTEST_EQUITY_COST_BPS_ONE_WAY` is **5.0** as well. `backtest_engine.py` previously defaulted to 0 bps, so a fresh engine run pays 5 bps one-way.
 - Options sleeve backtest clamps to **IV history overlap** and refuses to invent IVR when a stress window is uncovered; uncovered windows keep the options column labeled as such and the **combined book falls back to 100% ETF** (no cash drag, no invented IV).
+
+**Headline metrics will change (ETF-L3).** Walk-forward Sharpe no longer subtracts a flat 3% (`RESEARCH_RISK_FREE_RATE`). Each holding window uses the average Ken French monthly `RF` inside that window, compounded across the window (`calculate_sharpe_ratio_from_period_rf`). The flat 3% rate is only the fallback when a window has no RF print. Together with the 5 bps default, Sharpe, total return, and any cost-sensitive figure will not match artifacts from the old flat-rate / 0 bps engine default. This change did not rerun the period pack (no offline price cache, and a full public-data walk-forward was not run here). Rerun `run_walkforward_backtest.py` and `scripts/run_walkforward_period_pack.py` before quoting headline numbers.
 
 | ID | Start | End | Step | Tune? | Role |
 |---|---|---|---|---|---|

@@ -140,28 +140,17 @@ def select_train_predict_indices(
 def generate_factor_forecasts(
     factor_df: pd.DataFrame,
     macro_df: pd.DataFrame,
-    threshold: float = 0.01,
 ):
     """
     Fit on rows with complete forward targets; predict the latest decision-date
     feature row that was excluded from that fit.
-
-    `threshold` is retained for caller compatibility; it is not applied here.
     """
-    del threshold  # reserved / unused (callers still pass MIN_FACTOR_THRESHOLD)
-
     X, Y = create_factor_features_and_targets(
         factor_df, macro_df, horizon=config.FORECAST_HORIZON_MONTHS
     )
     train_index, pred_idx = select_train_predict_indices(X, Y)
 
-    base_gbm = lgb.LGBMRegressor(
-        n_estimators=200,
-        max_depth=5,
-        learning_rate=0.02,
-        random_state=42,
-        verbosity=-1,
-    )
+    base_gbm = lgb.LGBMRegressor(**config.FACTOR_GBM_PARAMS)
     model = MultiOutputRegressor(base_gbm).fit(X.loc[train_index], Y.loc[train_index])
 
     pred_vector = model.predict(X.loc[[pred_idx]])[0]

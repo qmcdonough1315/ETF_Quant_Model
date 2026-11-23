@@ -6,7 +6,7 @@ import config
 
 
 def _horizon_vol(monthly_returns: pd.Series, horizon: int) -> float:
-    vol_monthly = monthly_returns.tail(12).std()
+    vol_monthly = monthly_returns.tail(config.HORIZON_VOL_LOOKBACK_MONTHS).std()
     if pd.isna(vol_monthly) or vol_monthly <= 0:
         return np.nan
     return float(vol_monthly * np.sqrt(horizon))

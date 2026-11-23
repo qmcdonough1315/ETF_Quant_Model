@@ -12,6 +12,8 @@ from typing import Mapping, NamedTuple, Optional, Union
 import numpy as np
 import pandas as pd
 
+from modules.walkforward_metrics import calculate_sharpe_ratio_from_period_rf
+
 
 WeightLike = Union[pd.Series, Mapping[str, float]]
 
@@ -180,12 +182,16 @@ def apply_cost_ladder(
     initial_capital: float = 10_000.0,
     risk_free_rate: float = 0.03,
     periods_per_year: float = 4.0,
+    period_rf: pd.Series | None = None,
 ) -> pd.DataFrame:
     """
     Re-apply several one-way equity cost assumptions to the same gross path.
 
     Avoids re-running the model for 0 / 5 / 10 bps sensitivity. Returns one row
     per bps level with total return, ending value, total costs, and Sharpe.
+
+    When ``period_rf`` is set, Sharpe uses that holding-period risk-free
+    series (Ken French average). Otherwise it uses the flat annual rate.
     """
     import math
 
@@ -200,7 +206,11 @@ def apply_cost_ladder(
             value *= 1.0 + float(r)
         tot_ret = (value / float(initial_capital)) - 1.0
         # Sharpe on net period returns
-        if len(nets) == 0 or float(nets.std()) == 0:
+        if period_rf is not None:
+            sharpe = calculate_sharpe_ratio_from_period_rf(
+                nets, period_rf, periods_per_year
+            )
+        elif len(nets) == 0 or float(nets.std()) == 0:
             sharpe = 0.0
         else:
             rf_period = (1 + risk_free_rate) ** (1 / periods_per_year) - 1

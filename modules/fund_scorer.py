@@ -28,10 +28,15 @@ def score_and_rank_funds(
         if ticker in restricted_tickers:
             continue
 
-        if len(df) < 3:
+        if len(df) < config.FUND_SCORE_EWM_TAIL_MONTHS:
             continue
 
-        recent_states = df.tail(3).ewm(span=2).mean().iloc[-1]
+        recent_states = (
+            df.tail(config.FUND_SCORE_EWM_TAIL_MONTHS)
+            .ewm(span=config.FUND_SCORE_EWM_SPAN)
+            .mean()
+            .iloc[-1]
+        )
 
         beta_vector = np.array(
             [

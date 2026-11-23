@@ -1,0 +1,3 @@
+# Test extras on top of the runtime pins.
+-r requirements.txt
+pytest==9.2.0

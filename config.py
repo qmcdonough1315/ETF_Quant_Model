@@ -139,6 +139,16 @@ KALMAN_OBS_VARIANCE_FLOOR = 1e-6
 # early in T+1. At a month-end T decision, only factors through T-1 are known.
 KEN_FRENCH_PUBLICATION_LAG_MONTHS = 1
 
+# Live weekly job. Age is the current calendar month minus the latest data
+# month. October factors in November are age 1, which is the publication lag,
+# not a stale file. More than FACTOR_STALE_AFTER_MONTHS (or more than
+# MACRO_STALE_AFTER_MONTHS for FRED) refuses the run before any write when
+# FAIL_ON_STALE_DATA is true. Set the flag false only to publish anyway; the
+# Supabase payload then includes data_staleness rows.
+FACTOR_STALE_AFTER_MONTHS = 2
+MACRO_STALE_AFTER_MONTHS = 1
+FAIL_ON_STALE_DATA = True
+
 # Overweight high-return value/investment factors; keep a milder momentum tilt
 FACTOR_TILTS = {
     "Mkt_RF": 1.0,

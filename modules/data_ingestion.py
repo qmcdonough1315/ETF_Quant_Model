@@ -13,6 +13,7 @@ import pandas_datareader.data as web
 import yfinance as yf
 
 import config
+from modules.point_in_time import live_decision_asof
 
 CACHE_DIR = "data"
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -35,13 +36,31 @@ WAYBACK_CDX = "https://web.archive.org/cdx/search/cdx"
 _USER_AGENT = "QuirkMacroETFQuant/1.0 (+https://github.com/qmcdonough1315/ETF_Quant_Model)"
 
 
+def _drop_unfinished_calendar_month(
+    frame: pd.DataFrame,
+    today=None,
+) -> pd.DataFrame:
+    """Drop the last row when its period is the current calendar month.
+
+    Yahoo `interval="1mo"` includes the unfinished month. That partial bar
+    feeds volatility and covariance if it stays in the panel.
+    """
+    if frame.empty:
+        return frame
+    last = frame.index[-1]
+    last_month = last if isinstance(last, pd.Period) else pd.Timestamp(last).to_period("M")
+    if last_month == live_decision_asof(today):
+        return frame.iloc[:-1].copy()
+    return frame
+
+
 def fetch_etf_returns(tickers: list, start_date: str = "1996-01-01") -> pd.DataFrame:
     print(f"📥 Fetching ETF returns starting from {start_date}...")
     raw_data = yf.download(tickers, start=start_date, interval="1mo", auto_adjust=True, progress=False)
     prices = raw_data['Close'] if isinstance(raw_data.columns, pd.MultiIndex) else (raw_data['Close'] if 'Close' in raw_data else raw_data)
     monthly_returns = prices.dropna(how='all', axis=1).pct_change().dropna(how='all')
     monthly_returns.index = pd.to_datetime(monthly_returns.index).to_period('M')
-    return monthly_returns
+    return _drop_unfinished_calendar_month(monthly_returns)
 
 
 def _http_get(url: str, timeout: int = 60) -> bytes:
@@ -80,11 +99,26 @@ def _wayback_closest_url(original_url: str) -> Optional[str]:
     return f"https://web.archive.org/web/{timestamp}id_/{original}"
 
 
-def _download_ken_french_zip(url: str) -> bytes:
-    """Download a Ken French zip, falling back to Wayback when Dartmouth is down."""
+def _download_ken_french_zip(
+    url: str,
+    source_out: list[str] | None = None,
+) -> bytes:
+    """Download a Ken French zip, falling back to Wayback when Dartmouth is down.
+
+    When `source_out` is given, one label is appended: "live" for a direct
+    Dartmouth response, "wayback" for a Wayback replay (CDX or year alias).
+    Callers that omit it keep the previous return value.
+    """
+
+    def _note(label: str) -> None:
+        if source_out is not None:
+            source_out.append(label)
+
     errors: list[str] = []
     try:
-        return _http_get(url)
+        payload = _http_get(url)
+        _note("live")
+        return payload
     except Exception as exc:  # noqa: BLE001
         errors.append(f"direct: {exc}")
 
@@ -92,7 +126,9 @@ def _download_ken_french_zip(url: str) -> bytes:
     if wayback:
         try:
             print(f"  • Ken French direct fetch failed; using Wayback: {wayback}")
-            return _http_get(wayback)
+            payload = _http_get(wayback)
+            _note("wayback")
+            return payload
         except Exception as exc:  # noqa: BLE001
             errors.append(f"wayback: {exc}")
 
@@ -100,11 +136,40 @@ def _download_ken_french_zip(url: str) -> bytes:
     alias = f"https://web.archive.org/web/2026/{url}"
     try:
         print("  • Trying Wayback year alias for Ken French zip...")
-        return _http_get(alias)
+        payload = _http_get(alias)
+        _note("wayback")
+        return payload
     except Exception as exc:  # noqa: BLE001
         errors.append(f"wayback-alias: {exc}")
 
     raise RuntimeError("; ".join(errors))
+
+
+_PROVENANCE_SOURCES = frozenset({"live", "wayback", "cache"})
+
+
+def _attach_provenance(frame: pd.DataFrame, source: str) -> pd.DataFrame:
+    """Tag a fetched frame with its channel and latest month.
+
+    `source` is one of live, wayback, cache. `latest_month` is a monthly Period.
+    """
+    if source not in _PROVENANCE_SOURCES:
+        raise ValueError(f"source must be one of {sorted(_PROVENANCE_SOURCES)}")
+    out = frame.copy()
+    latest = None
+    if len(out.index):
+        last = out.index.max()
+        latest = last if isinstance(last, pd.Period) else pd.Timestamp(last).to_period("M")
+    out.attrs["source"] = source
+    out.attrs["latest_month"] = latest
+    return out
+
+
+def _factor_download_source(labels: list[str]) -> str:
+    """live only when every zip came from Dartmouth; otherwise wayback."""
+    if labels and all(label == "live" for label in labels):
+        return "live"
+    return "wayback"
 
 
 def _parse_ken_french_monthly_csv(csv_bytes: bytes) -> pd.DataFrame:
@@ -230,21 +295,24 @@ def fetch_ken_french_factors(start_date: str = "1996-01-01") -> pd.DataFrame:
         factors = factors / 100.0
         factors.index = factors.index.to_timestamp().to_period("M")
         _save_factors_cache(factors)
-        return factors
+        return _attach_provenance(factors, "live")
     except Exception as exc:  # noqa: BLE001
         errors.append(f"pandas_datareader: {exc}")
         print(f"  • pandas_datareader Ken French failed: {exc}")
 
     # 2) Direct zip / Wayback Machine (Dartmouth SSL/502 outages).
     try:
-        ff5_zip = _download_ken_french_zip(KEN_FRENCH_FF5_ZIP)
-        mom_zip = _download_ken_french_zip(KEN_FRENCH_MOM_ZIP)
+        ff5_sources: list[str] = []
+        mom_sources: list[str] = []
+        ff5_zip = _download_ken_french_zip(KEN_FRENCH_FF5_ZIP, source_out=ff5_sources)
+        mom_zip = _download_ken_french_zip(KEN_FRENCH_MOM_ZIP, source_out=mom_sources)
         factors = _factors_from_zip_bytes(ff5_zip, mom_zip)
         start_period = pd.Period(pd.Timestamp(start_date), freq="M")
         factors = factors.loc[factors.index >= start_period]
         _save_factors_cache(factors)
-        print(f"  • Ken French zip/Wayback OK through {factors.index.max()}")
-        return factors
+        source = _factor_download_source([*ff5_sources, *mom_sources])
+        print(f"  • Ken French zip/Wayback OK through {factors.index.max()} ({source})")
+        return _attach_provenance(factors, source)
     except Exception as exc:  # noqa: BLE001
         errors.append(f"zip/wayback: {exc}")
         print(f"  • Ken French zip/Wayback failed: {exc}")
@@ -256,7 +324,7 @@ def fetch_ken_french_factors(start_date: str = "1996-01-01") -> pd.DataFrame:
             f"  • Using local Ken French cache through {factors.index.max()} "
             f"({FACTORS_CACHE_PATH})"
         )
-        return factors
+        return _attach_provenance(factors, "cache")
     except Exception as exc:  # noqa: BLE001
         errors.append(f"cache: {exc}")
 
@@ -291,7 +359,7 @@ def fetch_macro_indicators(start_date: str = "1996-01-01") -> pd.DataFrame:
         cache = out.reset_index()
         cache.rename(columns={cache.columns[0]: "DATE"}, inplace=True)
         cache.to_csv(MACRO_CACHE_PATH, index=False)
-        return out
+        return _attach_provenance(out, "live")
     except Exception as exc:  # noqa: BLE001
         print(f"  • FRED fetch failed: {exc}")
         if not os.path.exists(MACRO_CACHE_PATH):
@@ -308,7 +376,7 @@ def fetch_macro_indicators(start_date: str = "1996-01-01") -> pd.DataFrame:
                     raw[col] = raw[col].pct_change()
         raw.index = raw.index.to_period("M")
         print(f"  • Using local macro cache through {raw.index.max()} ({MACRO_CACHE_PATH})")
-        return raw.dropna()
+        return _attach_provenance(raw.dropna(), "cache")
 
 
 def _empty_vintage_frame() -> pd.DataFrame:

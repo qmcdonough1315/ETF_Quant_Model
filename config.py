@@ -124,6 +124,15 @@ MIN_FACTOR_THRESHOLD = 0.01
 ALPHA_SHRINKAGE_WEIGHT = 0.75  # 75% weight to fund's alpha, 25% to the group mean
 FORECAST_HORIZON_MONTHS = 3  # Holding / forecast horizon in months
 
+# Ridge-seeded Kalman filter (modules/dynamic_beta_estimator.py)
+# Random-walk transition noise on the state (alpha + factor betas).
+KALMAN_TRANSITION_VARIANCE = 1e-5
+# Observation noise: "ridge_residual" uses each ticker's RidgeCV seed residual
+# variance (floored); "fixed" uses KALMAN_OBS_VARIANCE_FIXED (legacy = 5.0).
+KALMAN_OBS_VARIANCE_MODE = "ridge_residual"
+KALMAN_OBS_VARIANCE_FIXED = 5.0
+KALMAN_OBS_VARIANCE_FLOOR = 1e-6
+
 # Ken French monthly factor files for calendar month T are typically published
 # early in T+1. At a month-end T decision, only factors through T-1 are known.
 KEN_FRENCH_PUBLICATION_LAG_MONTHS = 1

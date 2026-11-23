@@ -48,6 +48,149 @@ def ken_french_asof(
     return out.loc[:cutoff].copy()
 
 
+def live_decision_asof(today=None) -> pd.Period:
+    """Calendar month of a live decision.
+
+    Ken French month T is published in T+1, and `ken_french_asof` then drops
+    one more month. Dating the decision as this calendar month keeps every
+    factor month published through the previous month. Dating it as
+    `factors.index.max()` drops that newest published month again.
+    """
+    stamp = pd.Timestamp.today() if today is None else pd.Timestamp(today)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_convert("UTC").tz_localize(None)
+    if pd.isna(stamp):
+        raise ValueError(f"invalid decision date: {today!r}")
+    return stamp.to_period("M")
+
+
+def _as_month(value) -> pd.Period | None:
+    if value is None:
+        return None
+    if isinstance(value, pd.Period):
+        return pd.Period(value, freq="M")
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_convert("UTC").tz_localize(None)
+    if pd.isna(stamp):
+        return None
+    return stamp.to_period("M")
+
+
+def months_behind(latest, asof) -> int | None:
+    """How many months `latest` sits before `asof`. None when either is missing."""
+    latest_month = _as_month(latest)
+    asof_month = _as_month(asof)
+    if latest_month is None or asof_month is None:
+        return None
+    return (asof_month.year - latest_month.year) * 12 + (
+        asof_month.month - latest_month.month
+    )
+
+
+def frame_latest_month(frame: pd.DataFrame | None) -> pd.Period | None:
+    """Latest month from `attrs['latest_month']`, else the index."""
+    if frame is None:
+        return None
+    tagged = frame.attrs.get("latest_month")
+    if tagged is not None:
+        parsed = _as_month(tagged)
+        if parsed is not None:
+            return parsed
+    if len(frame.index) == 0:
+        return None
+    return _as_month(frame.index.max())
+
+
+def frame_source(frame: pd.DataFrame | None) -> str:
+    if frame is None:
+        return "unknown"
+    source = frame.attrs.get("source")
+    if source in {"live", "wayback", "cache"}:
+        return str(source)
+    return "unknown"
+
+
+def warn_stale_factors(factors: pd.DataFrame, asof, max_months: int | None = None) -> bool:
+    """Warn when the newest factor month is more than `max_months` old.
+
+    Age is measured against `asof` (the live decision month). Returns True
+    when the warning fired.
+    """
+    limit = (
+        int(config.FACTOR_STALE_AFTER_MONTHS)
+        if max_months is None
+        else int(max_months)
+    )
+    decision = _as_month(asof)
+    latest = frame_latest_month(factors)
+    age = months_behind(latest, decision)
+    if latest is None or age is None:
+        print(
+            f"  • WARNING: Ken French factors have no month "
+            f"(decision month {decision}); treating them as more than {limit} months old."
+        )
+        return True
+    if age > limit:
+        print(
+            f"  • WARNING: latest factor month {latest} is {age} months old "
+            f"(decision month {decision}); more than {limit} months."
+        )
+        return True
+    return False
+
+
+def data_staleness_records(
+    factors: pd.DataFrame | None,
+    macro: pd.DataFrame | None,
+    asof,
+    execution_date: str,
+    *,
+    factor_max_months: int | None = None,
+    macro_max_months: int | None = None,
+) -> list[dict]:
+    """Supabase rows for inputs older than the live staleness limits.
+
+    One row per stale dataset. `data_type` is `data_staleness`.
+    `ticker_or_factor` is `factors:<source>` or `macro:<source>`.
+    `value` is the month age versus `asof`, or None when the frame has no month.
+    Factors are stale at more than 2 months; macro at more than 1 month.
+    """
+    factor_limit = (
+        int(config.FACTOR_STALE_AFTER_MONTHS)
+        if factor_max_months is None
+        else int(factor_max_months)
+    )
+    macro_limit = (
+        int(config.MACRO_STALE_AFTER_MONTHS)
+        if macro_max_months is None
+        else int(macro_max_months)
+    )
+    decision = _as_month(asof)
+    rows: list[dict] = []
+    for name, frame, limit in (
+        ("factors", factors, factor_limit),
+        ("macro", macro, macro_limit),
+    ):
+        latest = frame_latest_month(frame)
+        age = months_behind(latest, decision)
+        if age is None or age > limit:
+            rows.append(
+                {
+                    "execution_date": execution_date,
+                    "data_type": "data_staleness",
+                    "ticker_or_factor": f"{name}:{frame_source(frame)}",
+                    "value": None if age is None else float(age),
+                }
+            )
+    return rows
+
+
 def _naive_timestamps(series: pd.Series) -> pd.Series:
     parsed = pd.to_datetime(series, errors="coerce")
     if isinstance(parsed.dtype, pd.DatetimeTZDtype):

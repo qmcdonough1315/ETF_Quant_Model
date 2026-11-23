@@ -5,7 +5,8 @@ reduce to ATM ~30 DTE IV, write option_iv_history-compatible CSV.
 
 Safety: estimates cost first and refuses to run if estimate > --budget unless
 --force or --backwards. Live pulls still stop when get_cost exhausts --budget.
-Requires DATABENTO_API_KEY for live pulls.
+An existing --artifact is merged (newest as_of_date+ticker wins) unless
+--overwrite. Requires DATABENTO_API_KEY for live pulls.
 
 Example:
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --cost-only
@@ -48,7 +49,11 @@ def main() -> None:
         "--end",
         type=date.fromisoformat,
         default=None,
-        help=f"Inclusive end date (default: latest weekday, or {DEFAULT_END} without --backwards)",
+        help=(
+            "Inclusive end date (default: latest weekday on or before today "
+            "in America/New_York, stepping back one weekday when the clock is "
+            f"before 16:15 ET; {DEFAULT_END} without --backwards)"
+        ),
     )
     parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_USD)
     parser.add_argument(
@@ -72,6 +77,14 @@ def main() -> None:
         help=(
             "Fill newest→oldest, day-major across tickers, until --budget is "
             "exhausted (skips the upfront estimate hard-stop)"
+        ),
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help=(
+            "Replace --artifact with this run's rows. Default merges into an "
+            "existing file and keeps the newest row per (as_of_date, ticker)."
         ),
     )
     parser.add_argument(
@@ -103,6 +116,7 @@ def main() -> None:
         upsert=bool(args.upsert),
         force=bool(args.force),
         backwards=bool(args.backwards),
+        overwrite=bool(args.overwrite),
     )
 
 

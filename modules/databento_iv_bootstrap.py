@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import os
 import re
+import time as time_mod
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -47,6 +48,13 @@ DEFAULT_END = date(2025, 11, 10)
 # Last 10 minutes of RTH — EOD NBBO proxy (aligns to Databento 10-minute cost boundaries).
 EOD_START_ET = time(15, 50)
 EOD_END_ET = time(16, 0)
+# Cash session closes 16:00 ET. A backwards fill that targets "today" before
+# 16:15 spends a get_cost on a session that has not settled yet.
+SESSION_READY_ET = time(16, 15)
+# Preflight get_cost is retried, then the backwards run stops. Skipping the
+# day would leave a silent hole between newer and older history.
+COST_ATTEMPTS = 3
+COST_BACKOFF_BASE_SEC = 1.0
 
 # Approximate pay-as-you-go $/GB (OPRA). Used only for offline heuristics.
 SCHEMA_USD_PER_GB = {
@@ -145,6 +153,47 @@ def get_cost_usd(
             end=end,
         )
     )
+
+
+def get_cost_usd_retrying(
+    *,
+    schema: str,
+    symbols: list[str],
+    start: datetime | date | str,
+    end: datetime | date | str,
+    stype_in: str = "parent",
+    api_key: Optional[str] = None,
+    attempts: int = COST_ATTEMPTS,
+    sleep: Optional[Callable[[float], None]] = None,
+    backoff_base: float = COST_BACKOFF_BASE_SEC,
+) -> float:
+    """Call :func:`get_cost_usd`, retrying with exponential backoff.
+
+    After the nth failed attempt, sleeps ``backoff_base * 2**(n-1)`` seconds
+    (1s, then 2s, by default) and tries again, up to ``attempts`` calls.
+    ``sleep`` is injectable so tests can record the delays without waiting.
+    The last exception is re-raised when every attempt fails.
+    """
+    sleeper = sleep or time_mod.sleep
+    last_exc: Optional[BaseException] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return get_cost_usd(
+                schema=schema,
+                symbols=symbols,
+                start=start,
+                end=end,
+                stype_in=stype_in,
+                api_key=api_key,
+            )
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if attempt >= attempts:
+                break
+            sleeper(backoff_base * (2 ** (attempt - 1)))
+    if last_exc is None:
+        raise RuntimeError("get_cost_usd failed without an exception")
+    raise last_exc
 
 
 def heuristic_eod_cbbo_cost(
@@ -525,9 +574,25 @@ def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]
     return out
 
 
-def latest_weekday(as_of: Optional[date] = None) -> date:
-    """Most recent Mon–Fri on or before as_of (default: today in America/New_York)."""
-    d = as_of or datetime.now(ET).date()
+def latest_weekday(
+    as_of: Optional[date] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> date:
+    """Most recent Mon–Fri on or before as_of (default: today in America/New_York).
+
+    If ``as_of`` is today's ET date and the clock is before 16:15 ET, the
+    session is not settled, so step back one weekday first.
+    """
+    clock = now or datetime.now(ET)
+    if clock.tzinfo is None:
+        clock = clock.replace(tzinfo=ET)
+    else:
+        clock = clock.astimezone(ET)
+    today = clock.date()
+    d = today if as_of is None else as_of
+    if d == today and clock.time() < SESSION_READY_ET:
+        d -= timedelta(days=1)
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d
@@ -650,6 +715,60 @@ def bootstrap_symbol_eod(
     return rows
 
 
+def gaps_csv_path(artifact: Path) -> Path:
+    """Sidecar for (ticker, day, reason) rows that did not land in ``artifact``.
+
+    ``atm_iv_databento_core3.csv`` → ``atm_iv_databento_core3.gaps.csv``.
+    """
+    return artifact.with_name(f"{artifact.stem}.gaps.csv")
+
+
+def read_artifact(path: Path) -> pd.DataFrame:
+    if not path.exists() or path.stat().st_size == 0:
+        return pd.DataFrame()
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    return pd.read_csv(path)
+
+
+def merge_artifact_frames(existing: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Combine IV rows, deduping on (as_of_date, ticker).
+
+    Rows in ``new`` replace ``existing`` for the same key (newest source).
+    """
+    if existing is None or existing.empty:
+        return new.copy() if new is not None else pd.DataFrame()
+    if new is None or new.empty:
+        return existing.copy()
+    both = pd.concat([existing, new], ignore_index=True)
+    as_of = pd.to_datetime(both["as_of_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    ticker = both["ticker"].astype(str).str.upper()
+    both = both.assign(_as_of=as_of, _ticker=ticker)
+    both = both.drop_duplicates(subset=["_as_of", "_ticker"], keep="last")
+    return both.drop(columns=["_as_of", "_ticker"]).reset_index(drop=True)
+
+
+def write_merged_artifact(
+    df: pd.DataFrame,
+    path: Path,
+    *,
+    overwrite: bool = False,
+    existing: Optional[pd.DataFrame] = None,
+) -> Path:
+    """Write ``df`` to ``path``. Merge into the current file unless overwrite.
+
+    ``existing`` is the snapshot taken before the first checkpoint. Passing it
+    avoids re-reading a file this run already rewrote.
+    """
+    if not overwrite:
+        base = existing if existing is not None else read_artifact(path)
+        df = merge_artifact_frames(base, df)
+    elif df is None or df.empty:
+        # An empty run must not replace a prior artifact with a blank file.
+        return path
+    return write_artifact(df, path)
+
+
 def bootstrap_eod_backwards(
     tickers: Iterable[str],
     start: date,
@@ -659,6 +778,8 @@ def bootstrap_eod_backwards(
     budget_remaining: Optional[list[float]] = None,
     pause_every: int = 20,
     checkpoint_path: Optional[Path] = None,
+    overwrite: bool = False,
+    sleep: Optional[Callable[[float], None]] = None,
 ) -> list[AtmIvRow]:
     """
     Fill EOD ATM IV newest→oldest, day-major across tickers.
@@ -666,15 +787,53 @@ def bootstrap_eod_backwards(
     For each weekday from ``end`` back to ``start``, pull every ticker before
     moving to an older day. Stops when the next get_cost would exceed
     ``budget_remaining`` so recent history stays aligned across the set.
+
+    Each get_cost is retried up to three times with exponential backoff. If it
+    still fails, the run stops instead of skipping that day, and the last fully
+    completed day is printed. A day is fully completed only when every ticker
+    attempted that day produced a row. Failures are written to
+    ``<artifact>.gaps.csv`` beside ``checkpoint_path``.
+
+    When ``checkpoint_path`` already exists and ``overwrite`` is false, it is
+    loaded once before the first checkpoint and merged. Duplicate
+    (as_of_date, ticker) keys keep the row from this run.
     """
     tickers_t = [str(t).upper() for t in tickers]
     spots_by_ticker = {
         t: spot_from_yfinance(t, start, end) for t in tickers_t
     }
     rows: list[AtmIvRow] = []
+    gaps: list[dict[str, str]] = []
     days = list(reversed(trading_days(start, end)))
     completed_days = 0
     oldest_kept: Optional[date] = None
+    prior: Optional[pd.DataFrame] = None
+    if checkpoint_path is not None and not overwrite and checkpoint_path.exists():
+        prior = read_artifact(checkpoint_path)
+    # Empty frame (not None) means "merge with nothing" so a later checkpoint
+    # does not re-read a file this run already replaced.
+    merge_base: Optional[pd.DataFrame] = None
+    if not overwrite:
+        merge_base = prior if prior is not None else pd.DataFrame()
+
+    def _write_checkpoint() -> None:
+        if checkpoint_path is None or not rows:
+            return
+        write_merged_artifact(
+            rows_to_frame(rows),
+            checkpoint_path,
+            overwrite=overwrite,
+            existing=merge_base,
+        )
+
+    def _write_gaps() -> None:
+        if checkpoint_path is None or not gaps:
+            return
+        write_artifact(
+            pd.DataFrame(gaps, columns=["ticker", "day", "reason"]),
+            gaps_csv_path(checkpoint_path),
+        )
+
     for i, day in enumerate(days, 1):
         if budget_remaining is not None and budget_remaining[0] <= 0:
             print(f"[databento-iv] budget exhausted before day {day}")
@@ -689,16 +848,23 @@ def bootstrap_eod_backwards(
             try:
                 for ticker in day_tickers:
                     s, e = eod_window_bounds(day)
-                    day_costs[ticker] = get_cost_usd(
+                    day_costs[ticker] = get_cost_usd_retrying(
                         schema="cbbo-1m",
                         symbols=[parent_symbol(ticker)],
                         start=s,
                         end=e,
                         api_key=api_key,
+                        sleep=sleep,
                     )
             except Exception as exc:  # noqa: BLE001
-                print(f"[databento-iv] get_cost failed for {day}: {exc}")
-                continue
+                # Do not continue into older days — that would skip a hole.
+                print(
+                    f"[databento-iv] get_cost failed for {day} "
+                    f"after {COST_ATTEMPTS} attempts: {exc}"
+                )
+                last = oldest_kept.isoformat() if oldest_kept is not None else "none"
+                print(f"[databento-iv] stopping; last fully completed day: {last}")
+                break
             day_total = sum(day_costs.values())
             if day_total > budget_remaining[0]:
                 print(
@@ -708,7 +874,7 @@ def bootstrap_eod_backwards(
                 break
             budget_remaining[0] -= day_total
 
-        day_rows = 0
+        produced = 0
         for ticker in day_tickers:
             try:
                 row = _atm_row_for_day(
@@ -717,12 +883,26 @@ def bootstrap_eod_backwards(
                     spots_by_ticker[ticker][day],
                     api_key=api_key,
                 )
-                if row is not None:
-                    rows.append(row)
-                    day_rows += 1
             except Exception as exc:  # noqa: BLE001
                 print(f"[databento-iv] {ticker} {day} failed: {exc}")
-        if day_rows:
+                gaps.append(
+                    {"ticker": ticker, "day": day.isoformat(), "reason": str(exc)}
+                )
+                continue
+            if row is None:
+                print(f"[databento-iv] {ticker} {day} produced no row")
+                gaps.append(
+                    {
+                        "ticker": ticker,
+                        "day": day.isoformat(),
+                        "reason": "no ATM IV row",
+                    }
+                )
+                continue
+            rows.append(row)
+            produced += 1
+        # A partial day is not completed, so the ETFs stay aligned in the log.
+        if produced == len(day_tickers):
             completed_days += 1
             oldest_kept = day
         if pause_every and i % pause_every == 0:
@@ -733,11 +913,19 @@ def bootstrap_eod_backwards(
             )
             print(
                 f"[databento-iv] backwards: {i}/{len(days)} weekdays scanned, "
-                f"{completed_days} days with rows, {len(rows)} IV rows, "
-                f"oldest={oldest_kept}, budget left {left}"
+                f"{completed_days} fully completed days, {len(gaps)} gaps, "
+                f"{len(rows)} IV rows, oldest={oldest_kept}, budget left {left}"
             )
-            if checkpoint_path is not None and rows:
-                write_artifact(rows_to_frame(rows), checkpoint_path)
+            _write_checkpoint()
+            _write_gaps()
+    _write_checkpoint()
+    if gaps:
+        _write_gaps()
+        if checkpoint_path is not None:
+            print(
+                f"[databento-iv] wrote {len(gaps)} gaps → "
+                f"{gaps_csv_path(checkpoint_path)}"
+            )
     return rows
 
 
@@ -776,6 +964,7 @@ def run_bootstrap(
     upsert: bool = False,
     force: bool = False,
     backwards: bool = False,
+    overwrite: bool = False,
 ) -> pd.DataFrame:
     tickers_t = [str(t).upper() for t in tickers]
     report = estimate_cost_report(tickers_t, start=start, end=end, budget_usd=budget_usd)
@@ -807,6 +996,7 @@ def run_bootstrap(
             end,
             budget_remaining=budget,
             checkpoint_path=out,
+            overwrite=overwrite,
         )
     else:
         all_rows = []
@@ -819,17 +1009,23 @@ def run_bootstrap(
                 ticker, start, end, budget_remaining=budget
             )
             all_rows.extend(rows)
-            write_artifact(rows_to_frame(all_rows), out)
+            write_merged_artifact(
+                rows_to_frame(all_rows), out, overwrite=overwrite
+            )
             print(f"[databento-iv] {ticker}: {len(rows)} days")
             if budget[0] <= 0:
                 break
 
     df = rows_to_frame(all_rows)
-    # Ensure source column is databento.
+    # Ensure source column is databento on rows from this run. A merge keeps
+    # the source already stored on rows this run did not touch.
     if not df.empty:
         df["source"] = SOURCE
-    write_artifact(df, out)
-    print(f"[databento-iv] wrote {len(df)} rows → {out} (budget left ${budget[0]:.2f})")
+    write_merged_artifact(df, out, overwrite=overwrite)
+    print(
+        f"[databento-iv] wrote {len(df)} rows from this run → {out} "
+        f"(budget left ${budget[0]:.2f})"
+    )
     if upsert and not df.empty:
         try:
             n = upsert_supabase(df)

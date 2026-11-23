@@ -8,3 +8,11 @@ data/realism/
 
 # Local walk-forward research outputs
 artifacts/
+
+# macOS Finder metadata
+.DS_Store
+
+# Local secrets. Negate .env.example so a committed template stays trackable.
+.env
+.env.*
+!.env.example

@@ -31,18 +31,19 @@ PYTHONPATH=. python3 run_options_sleeve_backtest.py --period HOLD_OUT --from-sup
 
 - Default compounding uses production **`Target_Weight`** (Σ wᵢ rᵢ), not equal-weight mean.
 - **`HOLD_OUT` is report-only** after lock — do not tune model knobs on it.
+- **No tuned window overlaps `HOLD_OUT`.** Every `tune=True` period ends before `HOLD_OUT` starts (2024-07-31). `FULL` and `THEME_3_6` end **2024-06-30**. `assert_tune_periods_precede_hold_out()` runs when `config.py` is imported.
 - If universe coverage is thin before ~2019, skip or annotate `VOL_18`; prefer `FULL` start when ≥80% of traded names have returns.
 - Headline research-card equity cost: **5 bps** one-way (`RESEARCH_EQUITY_COST_BPS_ONE_WAY`). Sensitivity ladder remains **0 / 5 / 10** via `--cost-sensitivity`.
 - Options sleeve backtest clamps to **IV history overlap** and refuses to invent IVR when a stress window is uncovered; uncovered windows keep the options column labeled as such and the **combined book falls back to 100% ETF** (no cash drag, no invented IV).
 
 | ID | Start | End | Step | Tune? | Role |
 |---|---|---|---|---|---|
-| `FULL` | 2019-01 | 2025-12 | 3M | yes | Headline |
+| `FULL` | 2019-01 | 2024-06 | 3M | yes | Headline (stops before HOLD_OUT) |
 | `HOLD_OUT` | 2024-07 | latest | 3M | **no** | Locked report card |
 | `COVID` | 2020-01 | 2020-12 | 3M | yes | Crash tape |
 | `BEAR_22` | 2022-01 | 2022-12 | 3M | yes | Rates/inflation bear |
 | `VOL_18` | 2018-01 | 2018-12 | 3M | yes | Late-cycle vol (coverage check) |
 | `BULL_23_24` | 2023-01 | 2024-06 | 3M | yes | Calm / narrow leadership |
-| `THEME_3_6` | 2019-01 | 2025-12 | **6M** | yes | Horizon ablation vs LP 3–6M story |
+| `THEME_3_6` | 2019-01 | 2024-06 | **6M** | yes | Horizon ablation vs LP 3–6M story (before HOLD_OUT) |
 
 Wave A minimum: run **`FULL`** (smoke OK if network-limited), then **`COVID`** + **`BEAR_22`** at 0 and 5 bps when data allows.

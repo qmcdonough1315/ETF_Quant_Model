@@ -33,6 +33,10 @@ def run_historical_backtest(
     Walk-forward portfolio rotation matched to the forecast / holding horizon.
 
     Uses production Target_Weight by default (Σ w_i r_i). Set equal_weight=True for ablation.
+
+    A raised fit is Status="error" with a NaN strategy return and prev_weights
+    cleared. That window is not a 0% cash month. Drop Status="error" rows
+    before computing Sharpe, drawdown, or the next turnover.
     """
     if rebalance_step_months is None:
         rebalance_step_months = config.FORECAST_HORIZON_MONTHS
@@ -81,23 +85,40 @@ def run_historical_backtest(
 
         eligible = set(universe_asof(current_date))
         candidate_cols = [c for c in hist_etfs.columns if str(c).upper() in eligible]
+        top_picks_df = pd.DataFrame()
+        errored = False
+        error_message = ""
         if candidate_cols:
-            hist_candidates = hist_etfs.loc[:, candidate_cols]
-            beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
-            forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
-            top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
-                beta_profiles,
-                forecast_report,
-                prices=hist_candidates,
-                max_holdings=max_holdings,
-            )
-        else:
-            top_picks_df = pd.DataFrame()
+            try:
+                hist_candidates = hist_etfs.loc[:, candidate_cols]
+                beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
+                forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
+                top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
+                    beta_profiles,
+                    forecast_report,
+                    prices=hist_candidates,
+                    max_holdings=max_holdings,
+                )
+            except Exception as e:  # noqa: BLE001 — a failed fit is not a 0% return
+                print(f"Warning on {_period_label(current_date)}: {e}")
+                errored = True
+                error_message = str(e)
+                top_picks_df = pd.DataFrame()
+                prev_weights = None
 
         cost = 0.0
         turnover = 0.0
         window_warnings: tuple[str, ...] = ()
-        if top_picks_df.empty:
+        if errored:
+            print(
+                f"Rebalance failed on {_period_label(current_date)}. "
+                "Window excluded from metrics."
+            )
+            period_return = float("nan")
+            selected_tickers = []
+            turnover = float("nan")
+            cost = float("nan")
+        elif top_picks_df.empty:
             print("No valid picks returned. Holding cash.")
             period_return = 0.0
             selected_tickers = []
@@ -120,7 +141,8 @@ def run_historical_backtest(
             )
             prev_weights = w_new
 
-        portfolio_value *= 1 + period_return
+        if not errored:
+            portfolio_value *= 1 + period_return
 
         voo_ret = (
             ((1 + df_etfs.loc[holding_dates, "VOO"]).prod() - 1)
@@ -147,6 +169,8 @@ def run_historical_backtest(
                 "Cost": cost,
                 "Strategy_Value": portfolio_value,
                 "Warnings": "; ".join(window_warnings),
+                "Status": "error" if errored else "ok",
+                "Error": error_message,
             }
         )
         if window_warnings:

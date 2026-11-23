@@ -8,6 +8,10 @@ Costs: --cost-bps one-way equity bps on dollars traded at rebalance.
 Periods: --period FULL|COVID|... from config.BACKTEST_PERIODS / BACKTEST_PERIODS.md.
 
 Research-card benchmarks: VOO, JEPI, VOO_JEPI_50_50, VGT (see config.RESEARCH_BENCHMARKS).
+
+A rebalance that raises is recorded Status=error with a NaN strategy return and
+is excluded from metrics. It is not a 0% window. --fail-on-error (default on
+for HOLD_OUT and FULL) exits non-zero when any window errors.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from modules.research_card import (
     required_benchmark_tickers,
     write_json,
 )
-from modules.walkforward_metrics import periods_per_year_from_step
+from modules.walkforward_metrics import exclude_error_windows, periods_per_year_from_step
 
 
 def resolve_period(
@@ -82,6 +86,7 @@ def run_walkforward_backtest(
     universe: Optional[list[str]] = None,
     cost_sensitivity: bool = False,
     artifact_dir: Optional[str | Path] = None,
+    fail_on_error: Optional[bool] = None,
 ) -> pd.DataFrame:
     if initial_capital is None:
         initial_capital = float(config.RESEARCH_ETF_CAPITAL_USD)
@@ -93,6 +98,9 @@ def run_walkforward_backtest(
         )
     if risk_free_rate is None:
         risk_free_rate = float(getattr(config, "RESEARCH_RISK_FREE_RATE", 0.03))
+    if fail_on_error is None:
+        # Report-card windows must not publish a Sharpe flattered by failed fits.
+        fail_on_error = str(period_id).upper() in {"HOLD_OUT", "FULL"}
 
     periods_per_year = periods_per_year_from_step(rebalance_step_months)
     horizon_label = f"{rebalance_step_months}M"
@@ -191,6 +199,8 @@ def run_walkforward_backtest(
 
         top_picks_df = pd.DataFrame()
         selected_tickers: list[str] = []
+        errored = False
+        error_message = ""
         if candidate_cols:
             try:
                 hist_candidates = hist_returns.loc[:, candidate_cols]
@@ -207,16 +217,24 @@ def run_walkforward_backtest(
                 selected_tickers = (
                     top_picks_df["Ticker"].tolist() if not top_picks_df.empty else []
                 )
-            except Exception as e:  # noqa: BLE001 — keep walk-forward alive on single-date failures
+            except Exception as e:  # noqa: BLE001 — a failed fit is not a 0% return
                 print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {e}")
+                errored = True
+                error_message = str(e)
                 selected_tickers = []
                 top_picks_df = pd.DataFrame()
+                prev_weights = None
 
         cost = 0.0
         turnover = 0.0
         gross = 0.0
         window_warnings: tuple[str, ...] = ()
-        if selected_tickers and not top_picks_df.empty:
+        if errored:
+            strat_ret = float("nan")
+            gross = float("nan")
+            turnover = float("nan")
+            cost = float("nan")
+        elif selected_tickers and not top_picks_df.empty:
             period_returns = returns_df.loc[holding_dates, selected_tickers]
             weights = top_picks_df.set_index("Ticker")["Target_Weight"]
             detail = portfolio_period_detail(
@@ -247,11 +265,19 @@ def run_walkforward_backtest(
             "Turnover": turnover,
             "Cost": cost,
             "Warnings": "; ".join(window_warnings),
+            "Status": "error" if errored else "ok",
+            "Error": error_message,
         }
-        if window_warnings:
+        if errored:
+            print(
+                f"Rebalance failed on {current_date.strftime('%Y-%m-%d')}: {error_message}. "
+                "Window excluded from metrics."
+            )
+        elif window_warnings:
             print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {row['Warnings']}")
 
-        strategy_value *= 1 + strat_ret
+        if not errored:
+            strategy_value *= 1 + strat_ret
         row["Strategy_Value"] = strategy_value
 
         for bid, spec in bench_specs.items():
@@ -266,22 +292,37 @@ def run_walkforward_backtest(
     if results_df.empty:
         return results_df
 
+    metric_df = exclude_error_windows(results_df)
+    n_error_windows = int(len(results_df) - len(metric_df))
+
     ret_col = f"Strategy_Return_{horizon_label}"
     peer = config.RESEARCH_HEADLINE_PEER
     peer_col = f"{peer}_Return_{horizon_label}"
 
+    turnover = (
+        pd.to_numeric(metric_df["Turnover"], errors="coerce").dropna()
+        if "Turnover" in metric_df.columns
+        else pd.Series(dtype=float)
+    )
+    costs = (
+        pd.to_numeric(metric_df["Cost"], errors="coerce").dropna()
+        if "Cost" in metric_df.columns
+        else pd.Series(dtype=float)
+    )
     strat_summary = metrics_payload(
-        results_df[ret_col],
+        metric_df[ret_col] if ret_col in metric_df.columns else pd.Series(dtype=float),
         initial_capital=initial_capital,
         risk_free_rate=risk_free_rate,
         periods_per_year=periods_per_year,
-        benchmark_returns=results_df[peer_col] if peer_col in results_df.columns else None,
+        benchmark_returns=metric_df[peer_col] if peer_col in metric_df.columns else None,
         extra={
-            "avg_turnover": float(results_df["Turnover"].mean()) if "Turnover" in results_df else 0.0,
-            "total_costs": float(results_df["Cost"].sum()) if "Cost" in results_df else 0.0,
+            "avg_turnover": float(turnover.mean()) if len(turnover) else 0.0,
+            "total_costs": float(costs.sum()) if len(costs) else 0.0,
             "cost_bps_one_way": float(cost_bps_one_way),
             "coverage": cover,
             "equal_weight": bool(equal_weight),
+            "n_windows": int(len(results_df)),
+            "n_error_windows": n_error_windows,
         },
     )
 
@@ -289,7 +330,7 @@ def run_walkforward_backtest(
     for bid in bench_specs:
         col = f"{bid}_Return_{horizon_label}"
         bench_summaries[bid] = metrics_payload(
-            results_df[col],
+            metric_df[col] if col in metric_df.columns else pd.Series(dtype=float),
             initial_capital=initial_capital,
             risk_free_rate=risk_free_rate,
             periods_per_year=periods_per_year,
@@ -350,11 +391,15 @@ def run_walkforward_backtest(
         f"total costs deducted={strat_summary['total_costs']:.4%} "
         f"@ {cost_bps_one_way:.1f} bps one-way"
     )
+    print(
+        f"n_error_windows={n_error_windows} "
+        "(failed rebalances excluded from Sharpe, drawdown, and turnover)"
+    )
 
-    if cost_sensitivity and "Gross_Return" in results_df.columns:
+    if cost_sensitivity and "Gross_Return" in metric_df.columns and len(metric_df):
         ladder = apply_cost_ladder(
-            results_df["Gross_Return"],
-            results_df["Turnover"],
+            metric_df["Gross_Return"],
+            metric_df["Turnover"],
             sens_bps,
             initial_capital=initial_capital,
             risk_free_rate=risk_free_rate,
@@ -385,9 +430,18 @@ def run_walkforward_backtest(
     results_df.attrs["cost_bps_one_way"] = cost_bps_one_way
     results_df.attrs["start_date"] = start_date
     results_df.attrs["end_date"] = end_date
+    results_df.attrs["n_error_windows"] = n_error_windows
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
+
+    if fail_on_error and n_error_windows:
+        raise SystemExit(
+            f"{n_error_windows} rebalance window(s) failed during {period_id}. "
+            "Those windows are excluded from metrics (strategy return is NaN, not 0%). "
+            "Refusing to finish because fail-on-error is set "
+            "(default for HOLD_OUT and FULL; pass --no-fail-on-error to keep going)."
+        )
 
     return results_df
 
@@ -400,6 +454,7 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "start": results_df.attrs.get("start_date"),
         "end": results_df.attrs.get("end_date"),
         "coverage": results_df.attrs.get("coverage"),
+        "n_error_windows": results_df.attrs.get("n_error_windows", 0),
         "etf": results_df.attrs.get("strategy_summary"),
         "benchmarks": results_df.attrs.get("benchmark_summaries"),
         "horizon_label": results_df.attrs.get("horizon_label"),
@@ -471,6 +526,16 @@ def main() -> None:
         default=None,
         help="If set, write steps.csv + summary.json under <dir>/<PERIOD>/",
     )
+    parser.add_argument(
+        "--fail-on-error",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Exit non-zero when a rebalance window errors. "
+            "Default: on for HOLD_OUT and FULL, off for other periods. "
+            "--no-fail-on-error keeps the partial result."
+        ),
+    )
     args = parser.parse_args()
 
     period_id, start, end, step, tune = resolve_period(
@@ -503,6 +568,7 @@ def main() -> None:
         universe=universe,
         cost_sensitivity=bool(args.cost_sensitivity),
         artifact_dir=args.artifact_dir,
+        fail_on_error=args.fail_on_error,
     )
 
 

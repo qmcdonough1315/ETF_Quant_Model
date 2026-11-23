@@ -11,7 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from modules.research_card import read_json, render_report_markdown
+from modules.research_card import (
+    n_error_windows_from_card,
+    read_json,
+    render_report_markdown,
+)
 
 
 def main() -> None:
@@ -31,7 +35,9 @@ def main() -> None:
     card = read_json(args.matrix)
     out = args.out or (args.matrix.parent / "WALKFORWARD_REPORT.md")
     out.write_text(render_report_markdown(card))
+    n_err = n_error_windows_from_card(card)
     print(f"Wrote {out}")
+    print(f"n_error_windows={n_err}")
 
 
 if __name__ == "__main__":

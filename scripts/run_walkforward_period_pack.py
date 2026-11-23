@@ -34,7 +34,7 @@ from modules.research_card import (
     research_assumptions,
     write_json,
 )
-from modules.walkforward_metrics import blend_period_returns
+from modules.walkforward_metrics import blend_period_returns, exclude_error_windows
 from run_walkforward_backtest import resolve_period, run_walkforward_backtest
 
 
@@ -126,10 +126,15 @@ def _period_row_from_etf(
     opt_w = float(assumptions["options_weight"])
     peer = str(assumptions["headline_peer"])
 
+    # Failed fits stay on steps.csv for audit, but they are not 0% returns.
+    scored = exclude_error_windows(results_df)
     ret_col = f"Strategy_Return_{horizon}"
-    etf_rets = results_df[ret_col]
-    reb = results_df["Rebalance_Date"].tolist()
-    windows = list(zip(results_df["Holding_Start"], results_df["Holding_End"]))
+    etf_rets = scored[ret_col] if ret_col in scored.columns else pd.Series(dtype=float)
+    reb = scored["Rebalance_Date"].tolist() if "Rebalance_Date" in scored.columns else []
+    if {"Holding_Start", "Holding_End"} <= set(scored.columns):
+        windows = list(zip(scored["Holding_Start"], scored["Holding_End"]))
+    else:
+        windows = []
 
     n_trades = int(len(options_trades)) if options_trades is not None else 0
     # Usable options path: real IV overlap that produced a simulated sleeve
@@ -197,8 +202,8 @@ def _period_row_from_etf(
     )
     peer_col = f"{peer}_Return_{horizon}"
     peer_rets = (
-        pd.Series(results_df[peer_col].to_numpy(), index=etf_rets.index, dtype=float)
-        if peer_col in results_df.columns
+        pd.Series(scored[peer_col].to_numpy(), index=etf_rets.index, dtype=float)
+        if peer_col in scored.columns and len(scored) == len(etf_rets)
         else None
     )
     # Always mark combined wealth on the full $100k book (100% ETF when no IV).
@@ -230,6 +235,11 @@ def _period_row_from_etf(
         "end": results_df.attrs.get("end_date"),
         "tune": bool(spec.get("tune", True)),
         "coverage": results_df.attrs.get("coverage"),
+        "n_error_windows": int(
+            (etf_summary or {}).get("n_error_windows")
+            or results_df.attrs.get("n_error_windows")
+            or 0
+        ),
         "etf": etf_summary,
         "options": opt_summary,
         "combined": combined_summary,

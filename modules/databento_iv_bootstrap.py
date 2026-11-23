@@ -91,7 +91,12 @@ def parent_symbol(ticker: str) -> str:
 
 
 def trading_days(start: date, end: date) -> list[date]:
-    """Weekday calendar proxy (no holiday calendar — good enough for sizing)."""
+    """Weekday calendar proxy (no exchange-holiday calendar).
+
+    Good enough for cost sizing. Live pulls must not price a holiday: a weekday
+    with no spot close is skipped before ``get_cost_usd``. See
+    :func:`tickers_with_spot`.
+    """
     out: list[date] = []
     cur = start
     while cur <= end:
@@ -99,6 +104,43 @@ def trading_days(start: date, end: date) -> list[date]:
             out.append(cur)
         cur += timedelta(days=1)
     return out
+
+
+def spot_on_day(spots: dict[date, float], day: date) -> Optional[float]:
+    """Close on ``day``, or None when the underlying did not trade.
+
+    ``trading_days`` includes market holidays. A missing, non-positive, or
+    non-finite close is that holiday signal: callers must not call
+    ``get_cost_usd`` for the day.
+    """
+    px = spots.get(day)
+    if px is None:
+        return None
+    try:
+        value = float(px)
+    except (TypeError, ValueError):
+        return None
+    # NaN compares unequal to itself. Reject it and non-positive / infinite prints.
+    if value != value or value <= 0 or value == float("inf"):
+        return None
+    return value
+
+
+def tickers_with_spot(
+    day: date,
+    tickers: Iterable[str],
+    spots_by_ticker: dict[str, dict[date, float]],
+) -> list[str]:
+    """Tickers with a traded spot on ``day``, in ``tickers`` order.
+
+    Holidays drop out here so the backwards fill does not spend a ``get_cost``
+    on a session that never opened.
+    """
+    return [
+        ticker
+        for ticker in tickers
+        if spot_on_day(spots_by_ticker.get(ticker) or {}, day) is not None
+    ]
 
 
 def eod_window_bounds(day: date) -> tuple[datetime, datetime]:
@@ -688,7 +730,8 @@ def bootstrap_symbol_eod(
     Download EOD CBBO windows day-by-day (oldest→newest) and reduce to ATM IV.
 
     budget_remaining: optional single-element list mutated as costs accrue
-    (stop when exhausted).
+    (stop when exhausted). Weekdays with no spot (market holidays) are skipped
+    before ``get_cost_usd``.
     """
     ticker = ticker.upper()
     spots = spot_from_yfinance(ticker, start, end)
@@ -698,14 +741,15 @@ def bootstrap_symbol_eod(
         if budget_remaining is not None and budget_remaining[0] <= 0:
             print(f"[databento-iv] budget exhausted before {ticker} {day}")
             break
-        if day not in spots:
+        spot = spot_on_day(spots, day)
+        if spot is None:
             continue
         try:
             if budget_remaining is not None and not _charge_day_cost(
                 ticker, day, budget_remaining, api_key=api_key
             ):
                 break
-            row = _atm_row_for_day(ticker, day, spots[day], api_key=api_key)
+            row = _atm_row_for_day(ticker, day, spot, api_key=api_key)
             if row is not None:
                 rows.append(row)
         except Exception as exc:  # noqa: BLE001
@@ -838,8 +882,8 @@ def bootstrap_eod_backwards(
         if budget_remaining is not None and budget_remaining[0] <= 0:
             print(f"[databento-iv] budget exhausted before day {day}")
             break
-        # Only attempt tickers with a spot; keep the day aligned when possible.
-        day_tickers = [t for t in tickers_t if day in spots_by_ticker[t]]
+        # Holidays have no spot. Skip them before get_cost (trading_days is weekdays only).
+        day_tickers = tickers_with_spot(day, tickers_t, spots_by_ticker)
         if not day_tickers:
             continue
         if budget_remaining is not None:

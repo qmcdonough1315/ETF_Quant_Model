@@ -3,20 +3,28 @@ Bootstrap daily ~30 DTE ATM IV from ThetaData free-tier EOD option reports.
 
 IV definition (v1): average of call and put Black–Scholes IVs from mid prices
 for strikes nearest spot, targeting ~30 calendar DTE.
+
+The rate defaults to 0 and the dividend yield defaults to 0, so a run that
+does not opt in prices the same IVs as before. Pass ``dividend_yield`` and a
+``rate_by_date`` map (from :func:`fetch_dtb3_rate_by_date`) to use a continuous
+dividend and the 3-month T-bill as of the quote date.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Mapping, Optional
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from modules.black_scholes_iv import implied_volatility, mid_price
+from modules.black_scholes_iv import implied_volatility, mid_price, rate_on_or_before
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 
 
@@ -26,6 +34,9 @@ MIN_DTE = 20
 STRIKE_RANGE = 3  # strikes above/below spot + ATM
 REQUEST_PAUSE_SEC = 3.2  # stay under free-tier ~20 req/min
 DEFAULT_RATE = 0.0
+# 3-Month Treasury Bill, secondary market, discount basis, percent.
+DTB3_SERIES_ID = "DTB3"
+FRED_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
 ET = ZoneInfo("America/New_York")
 
 
@@ -83,15 +94,133 @@ def _right_norm(value) -> Optional[str]:
     return None
 
 
+def _fred_api_key(api_key: Optional[str]) -> str:
+    if api_key is None:
+        api_key = os.environ.get("FRED_API_KEY", "")
+    return str(api_key).strip()
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    if secret:
+        return str(text).replace(secret, "REDACTED")
+    return str(text)
+
+
+def _fred_http_get(url: str) -> bytes:
+    """Default GET. Not used when the caller passes ``http_get`` (tests)."""
+    from urllib.request import Request, urlopen
+
+    req = Request(
+        url,
+        headers={
+            "User-Agent": (
+                "QuirkMacroETFQuant/1.0 "
+                "(+https://github.com/qmcdonough1315/ETF_Quant_Model)"
+            )
+        },
+    )
+    with urlopen(req, timeout=30) as resp:
+        return resp.read()
+
+
+def fetch_dtb3_rate_by_date(
+    start: date,
+    end: date,
+    *,
+    api_key: Optional[str] = None,
+    http_get: Optional[Callable[[str], bytes]] = None,
+) -> dict[date, float]:
+    """3-month T-bill (FRED DTB3) as a decimal rate, keyed by observation date.
+
+    DTB3 is published in percent (5.25 means 5.25%). Values are divided by 100
+    and passed through as the Black–Scholes ``rate``. Missing prints (``"."``)
+    are dropped. Observations outside ``[start, end]`` are dropped.
+
+    The key is ``api_key`` or the ``FRED_API_KEY`` environment variable. It is
+    not written to disk and is stripped from error text. ``http_get`` receives
+    the request URL and returns the body; tests pass a fake so this function
+    does not open a socket. The default getter runs only when this function
+    is called without one.
+
+    Look up a quote with :func:`modules.black_scholes_iv.rate_on_or_before` so
+    a later print is never used. One FRED page (limit 100000) covers the full
+    daily history of this series.
+    """
+    key = _fred_api_key(api_key)
+    if not key:
+        raise RuntimeError("FRED_API_KEY is not set")
+    getter = http_get or _fred_http_get
+    query = urlencode(
+        {
+            "series_id": DTB3_SERIES_ID,
+            "api_key": key,
+            "file_type": "json",
+            "observation_start": start.isoformat(),
+            "observation_end": end.isoformat(),
+            "sort_order": "asc",
+            "limit": 100000,
+            "offset": 0,
+        }
+    )
+    url = f"{FRED_OBSERVATIONS_URL}?{query}"
+    try:
+        raw = getter(url)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"DTB3 request failed: {_redact_secret(exc, key)}") from None
+    if isinstance(raw, str):
+        body = raw
+    else:
+        body = raw.decode("utf-8")
+    try:
+        payload = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"DTB3 response was not JSON ({exc})") from None
+    if payload.get("error_message"):
+        message = _redact_secret(payload["error_message"], key)
+        raise RuntimeError(f"DTB3: {message}")
+    observations = payload.get("observations") or []
+    count = int(payload.get("count") or len(observations))
+    if count > len(observations):
+        raise RuntimeError(
+            f"DTB3 returned {len(observations)} of {count} observations; narrow the window"
+        )
+    out: dict[date, float] = {}
+    for obs in observations:
+        obs_date = _as_date(obs.get("date"))
+        if obs_date is None or obs_date < start or obs_date > end:
+            continue
+        text = str(obs.get("value", "")).strip()
+        if text in {"", "."}:
+            continue
+        try:
+            percent = float(text)
+        except (TypeError, ValueError):
+            continue
+        if percent != percent or percent == float("inf") or percent == float("-inf"):
+            continue
+        out[obs_date] = percent / 100.0
+    return out
+
+
 def pick_atm_iv_for_day(
     opt_day: pd.DataFrame,
     spot: float,
     as_of: date,
     *,
     rate: float = DEFAULT_RATE,
+    dividend_yield: float = 0.0,
+    rate_by_date: Optional[Mapping[date, float]] = None,
     target_dte: int = TARGET_DTE,
 ) -> Optional[AtmIvRow]:
-    """Select ~30 DTE ATM call/put and average their IVs."""
+    """Select ~30 DTE ATM call/put and average their IVs.
+
+    ``dividend_yield`` defaults to 0. ``rate_by_date``, when set, replaces
+    ``rate`` with the latest observation on or before ``as_of`` (no look-ahead).
+    Build that map with :func:`fetch_dtb3_rate_by_date`. If every print is after
+    ``as_of``, ``rate`` is kept. Omitting both arguments leaves IVs unchanged.
+    """
+    if rate_by_date is not None:
+        rate = rate_on_or_before(rate_by_date, as_of, default=rate)
     if opt_day is None or opt_day.empty or not (spot > 0):
         return None
 
@@ -142,6 +271,7 @@ def pick_atm_iv_for_day(
             time_years=max(best_dte, 1) / 365.0,
             right=side,
             rate=rate,
+            dividend_yield=dividend_yield,
         )
         if iv is None:
             continue
@@ -175,6 +305,8 @@ class ThetaIvBootstrapper:
         api_key: Optional[str] = None,
         pause_sec: float = REQUEST_PAUSE_SEC,
         rate: float = DEFAULT_RATE,
+        dividend_yield: float = 0.0,
+        rate_by_date: Optional[Mapping[date, float]] = None,
     ):
         try:
             from thetadata import ThetaClient  # noqa: F401
@@ -187,6 +319,8 @@ class ThetaIvBootstrapper:
         self.api_key = api_key
         self.pause_sec = pause_sec
         self.rate = rate
+        self.dividend_yield = dividend_yield
+        self.rate_by_date = rate_by_date
         self._last_request = 0.0
         self.client = self._new_client()
 
@@ -288,7 +422,14 @@ class ThetaIvBootstrapper:
                 for as_of, day in opt.groupby("as_of_date"):
                     if as_of is None or as_of not in spot_map:
                         continue
-                    picked = pick_atm_iv_for_day(day, spot_map[as_of], as_of, rate=self.rate)
+                    picked = pick_atm_iv_for_day(
+                        day,
+                        spot_map[as_of],
+                        as_of,
+                        rate=self.rate,
+                        dividend_yield=self.dividend_yield,
+                        rate_by_date=self.rate_by_date,
+                    )
                     if picked is None:
                         continue
                     rows.append(

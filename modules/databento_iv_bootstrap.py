@@ -494,6 +494,15 @@ def cbbo_df_to_option_day(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]:
+    """
+    Daily unadjusted closes for matching option strikes / NBBO quotes.
+
+    Option strikes and OPRA bid/ask are denominated in actual traded (raw)
+    underlying prices. Using yfinance ``auto_adjust=True`` (or ``Adj Close``)
+    back-adjusts for splits/dividends and can pick the wrong ATM strike or
+    imply nonsense IVs on ex-div / post-split history. Request
+    ``auto_adjust=False`` and read the ``Close`` column — not ``Adj Close``.
+    """
     import yfinance as yf
 
     raw = yf.download(
@@ -501,7 +510,7 @@ def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]
         start=start.isoformat(),
         end=(end + timedelta(days=3)).isoformat(),
         interval="1d",
-        auto_adjust=True,
+        auto_adjust=False,
         progress=False,
     )
     if raw is None or len(raw) == 0:

@@ -29,6 +29,38 @@ def test_parse_occ_symbol():
     assert abs(p["strike"] - 525.0) < 1e-9
 
 
+def test_spot_from_yfinance_uses_unadjusted_close():
+    """Option spots must use raw Close (auto_adjust=False), not Adj Close."""
+    from modules.databento_iv_bootstrap import spot_from_yfinance
+
+    idx = pd.to_datetime(["2024-01-02", "2024-01-03"])
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0, 101.0],
+            "High": [101.0, 102.0],
+            "Low": [99.0, 100.0],
+            "Close": [100.5, 101.5],
+            "Adj Close": [80.0, 81.0],
+            "Volume": [1_000_000, 1_100_000],
+        },
+        index=idx,
+    )
+    captured: dict = {}
+
+    def fake_download(*_args, **kwargs):
+        captured.update(kwargs)
+        return frame
+
+    with patch("yfinance.download", side_effect=fake_download):
+        out = spot_from_yfinance("SPY", date(2024, 1, 2), date(2024, 1, 3))
+
+    assert captured.get("auto_adjust") is False
+    assert out[date(2024, 1, 2)] == 100.5
+    assert out[date(2024, 1, 3)] == 101.5
+    assert 80.0 not in out.values()
+    assert 81.0 not in out.values()
+
+
 def test_latest_weekday_skips_weekend():
     assert latest_weekday(date(2026, 11, 22)) == date(2026, 11, 20)  # Sun → Fri
     assert latest_weekday(date(2026, 11, 20)) == date(2026, 11, 20)

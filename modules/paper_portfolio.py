@@ -95,6 +95,10 @@ def _identical_set(ticker: str) -> set[str]:
 def _fetch_daily_opens(tickers: List[str], start: str, end: str) -> pd.DataFrame:
     if not tickers:
         return pd.DataFrame()
+    # Equity paper fills / marks (DCA buys, HIFO exits, NAV): ideally actual
+    # traded opens, not a total-return series. Left as auto_adjust=True for now
+    # — this is not an option-strike path; only option-strike yfinance callers
+    # were switched to unadjusted Close in this pass.
     raw = yf.download(
         tickers,
         start=start,

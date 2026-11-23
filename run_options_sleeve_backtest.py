@@ -63,12 +63,15 @@ def fetch_daily_prices(tickers: list[str], start: str, end: Optional[str]) -> pd
     if end:
         # yfinance end is exclusive-ish; pad a few days
         end_download = (pd.Timestamp(end) + pd.Timedelta(days=5)).strftime("%Y-%m-%d")
+    # Option-strike / BS mark path: OTM% proxies and Black–Scholes marks need
+    # actual traded (unadjusted) closes, not total-return Adj Close. SPY in the
+    # summary benchmark therefore reflects price return, not total return.
     raw = yf.download(
         tickers,
         start=start,
         end=end_download,
         interval="1d",
-        auto_adjust=True,
+        auto_adjust=False,
         progress=False,
         threads=True,
     )

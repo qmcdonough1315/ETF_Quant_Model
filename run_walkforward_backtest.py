@@ -25,11 +25,11 @@ from modules.backtest_returns import (
     normalize_weights,
     portfolio_period_detail,
 )
-from modules.data_ingestion import fetch_all_data
+from modules.data_ingestion import fetch_all_data, fetch_macro_vintages
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
 from modules.fund_scorer import score_and_rank_funds
-from modules.point_in_time import ken_french_asof, universe_asof
+from modules.point_in_time import ken_french_asof, macro_asof, universe_asof
 from modules.research_card import (
     holding_window_return,
     metrics_payload,
@@ -122,11 +122,18 @@ def run_walkforward_backtest(
         "Point-in-time candidates: universe_asof "
         "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
     )
+    print(
+        "Point-in-time macro: macro_asof on ALFRED vintages for CPIAUCSL, M2SL, INDPRO; "
+        "T10Y2Y, BAA10Y, VIXCLS, DCOILWTICO, DTWEXBGS, DFII10, STLFSI4 stay on the FRED slice"
+    )
     print(f"Benchmarks: {', '.join(bench_specs)}")
     print("=" * 70)
 
     all_etfs = list(set(traded_universe + bench_tickers + ["VTI", "SPY", "VOO"]))
     prices, factors, macro = fetch_all_data(all_etfs)
+    # Same history window as fetch_all_data, not the backtest start: training
+    # rows need vintages from before the first rebalance.
+    vintages = fetch_macro_vintages()
 
     print("Benchmark coverage:")
     for ticker in bench_tickers:
@@ -174,7 +181,9 @@ def run_walkforward_backtest(
         hist_returns = returns_df.loc[:current_date]
         # Ken French month T is not available at month-end T (publication lag).
         hist_factors = ken_french_asof(factors, current_date)
-        hist_macro = macro.loc[:current_date]
+        # Revised CPI / M2 / industrial production: last ALFRED print released
+        # by this month. Unrevised market series stay on macro.loc[:current_date].
+        hist_macro = macro_asof(vintages, current_date, market=macro)
 
         # Drop names that were not listed (and seasoned) or were already delisted.
         eligible = set(universe_asof(current_date)) & set(traded_universe)

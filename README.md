@@ -208,6 +208,8 @@ Script: `run_walkforward_backtest.py` (shared helpers in `modules/backtest_retur
 
 **Idea:** At rebalance date \(t\), use **only** data ≤ \(t\) to estimate betas, forecast factors, and build weights. Then hold that portfolio for the next **3 months**, record the realized return as **Σ wᵢ rᵢ** using production `Target_Weight`, advance \(t\) by 3 months, and repeat. That is the standard defense against look-ahead bias / data snooping. Use `--equal-weight` only as an ablation; `--cost-bps` applies one-way equity costs on traded notional. Research-card default is **5 bps**; use `--cost-sensitivity` for the **0 / 5 / 10 bps** ladder on the same gross/turnover path.
 
+Revised FRED series (`CPIAUCSL`, `M2SL`, `INDPRO`) are not taken from today's vintage. `fetch_macro_vintages` downloads ALFRED prints (`realtime_start` / `realtime_end` on the FRED observations API; key in `FRED_API_KEY`, never committed) into `data/macro_vintages.csv`. `macro_asof` keeps the latest print released on or before the decision month, which is the first release until a revision is published. Unrevised market series (`T10Y2Y`, `BAA10Y`, `VIXCLS`, `DCOILWTICO`, `DTWEXBGS`, `DFII10`, `STLFSI4`) stay on the ordinary FRED slice. If `FRED_API_KEY` is unset, the backtest warns and uses that cache, or revised FRED values when the cache is missing.
+
 **Frozen windows:** [`BACKTEST_PERIODS.md`](BACKTEST_PERIODS.md) / `config.BACKTEST_PERIODS` (`FULL`, `HOLD_OUT`, `COVID`, `BEAR_22`, …).
 
 **Research card ($100k allocator view):** 50/50 ETF model / options book (ops reserve included in the options book). Period pack writes `period_matrix.json` for the quirkmacro.com **Research** tab.
@@ -295,6 +297,7 @@ Environment variables the jobs and scripts read (never commit values):
 | `ALPACA_API_BASE_URL` | Optional. Defaults to `https://paper-api.alpaca.markets` |
 | `THETADATA_API_KEY` | ThetaData EOD ATM IV append |
 | `DATABENTO_API_KEY` | Databento OPRA EOD NBBO → ATM IV (`modules/databento_iv_bootstrap.py`) |
+| `FRED_API_KEY` | ALFRED vintages for CPI, M2, and industrial production in backtests |
 
 ```bash
 PYTHONPATH=. python -m pytest tests/ -q

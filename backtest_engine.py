@@ -2,10 +2,11 @@ import pandas as pd
 import config
 
 from modules.backtest_returns import net_period_return, normalize_weights, portfolio_period_detail
+from modules.data_ingestion import fetch_macro_vintages
 from modules.fund_scorer import score_and_rank_funds
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
-from modules.point_in_time import ken_french_asof, universe_asof
+from modules.point_in_time import ken_french_asof, macro_asof, universe_asof
 
 
 def _period_label(ts) -> str:
@@ -26,6 +27,7 @@ def run_historical_backtest(
     *,
     equal_weight: bool = False,
     cost_bps_one_way: float = None,
+    macro_vintages: pd.DataFrame | None = None,
 ):
     """
     Walk-forward portfolio rotation matched to the forecast / holding horizon.
@@ -49,6 +51,12 @@ def run_historical_backtest(
         "Point-in-time candidates: universe_asof "
         "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
     )
+    print(
+        "Point-in-time macro: macro_asof on ALFRED vintages for CPIAUCSL, M2SL, INDPRO; "
+        "T10Y2Y, BAA10Y, VIXCLS, DCOILWTICO, DTWEXBGS, DFII10, STLFSI4 stay on the FRED slice"
+    )
+    if macro_vintages is None:
+        macro_vintages = fetch_macro_vintages()
     print(f"Initial Capital: ${initial_capital:,.2f}\n")
 
     all_dates = df_etfs.index
@@ -69,7 +77,7 @@ def run_historical_backtest(
 
         hist_etfs = df_etfs.loc[:current_date]
         hist_factors = ken_french_asof(df_factors, current_date)
-        hist_macro = df_macro.loc[:current_date]
+        hist_macro = macro_asof(macro_vintages, current_date, market=df_macro)
 
         eligible = set(universe_asof(current_date))
         candidate_cols = [c for c in hist_etfs.columns if str(c).upper() in eligible]

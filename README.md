@@ -258,10 +258,43 @@ Prefer comparing **risk-adjusted** outcomes (Sharpe, drawdown behavior) and **im
 | `modules/supabase_exporter.py` | Persist predictions / weights |
 | `backtest_engine.py` / `run_walkforward_backtest.py` | Historical walk-forward |
 | `.github/workflows/weekly_run.yml` | Scheduled production run |
+| `requirements.txt` | Pinned runtime dependencies (Python 3.12) |
 
 ---
 
-## 10. Quick start
+## 10. Setup
+
+Python **3.12**.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+pip install -r requirements-dev.txt
+```
+
+`requirements.txt` pins every third-party library the model, scripts, and workflows import. `requirements-dev.txt` adds pytest on top of those pins.
+
+Environment variables the jobs and scripts read (never commit values):
+
+| Variable | Used by |
+|---|---|
+| `SUPABASE_URL` | Factor export, paper ledger, IV history upsert |
+| `SUPABASE_KEY` | Same Supabase client |
+| `ALPACA_API_KEY_ID` | Paper brokerage (`ALPACA.md`; alias `APCA_API_KEY_ID`) |
+| `ALPACA_API_SECRET_KEY` | Same (alias `APCA_API_SECRET_KEY`) |
+| `ALPACA_API_BASE_URL` | Optional. Defaults to `https://paper-api.alpaca.markets` |
+| `THETADATA_API_KEY` | ThetaData EOD ATM IV append |
+| `DATABENTO_API_KEY` | Databento OPRA EOD NBBO → ATM IV (`modules/databento_iv_bootstrap.py`) |
+
+```bash
+PYTHONPATH=. python -m pytest tests/ -q
+```
+
+---
+
+## 11. Quick start
 
 ```bash
 # Weekly production (needs SUPABASE_* and market data access)
@@ -286,7 +319,7 @@ PYTHONPATH=. python3 scripts/report_iv_coverage.py
 PYTHONPATH=. python3 scripts/propose_options_paper.py
 
 # Unit tests (paper HIFO / DCA helpers, IV math when present)
-PYTHONPATH=. python3 -m pytest tests/ -q
+PYTHONPATH=. python -m pytest tests/ -q
 
 # Paper book reconcile (model ↔ Supabase ↔ Alpaca)
 PYTHONPATH=. python3 scripts/reconcile_paper_book.py
@@ -295,4 +328,4 @@ PYTHONPATH=. python3 scripts/reconcile_paper_book.py
 Desk / ops: [`DESK_RUNBOOK.md`](DESK_RUNBOOK.md), [`OPTIONS_RISK_OPS.md`](OPTIONS_RISK_OPS.md).  
 Paper ledger continuity SQL: `supabase_paper_ledger_continuity.sql` (Wave B).
 
-Secrets used by various paths (never commit values): `SUPABASE_URL`, `SUPABASE_KEY`, Alpaca paper keys (`ALPACA.md`), and for IV history `THETADATA_API_KEY` (`OPTIONS_BOOK.md`).
+Secrets used by various paths (never commit values): `SUPABASE_URL`, `SUPABASE_KEY`, Alpaca paper keys (`ALPACA.md`), `THETADATA_API_KEY` (`OPTIONS_BOOK.md`), and `DATABENTO_API_KEY`. See [Setup](#10-setup).

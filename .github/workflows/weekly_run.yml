@@ -19,11 +19,13 @@ jobs:
       with:
         # thetadata>=1.0 requires Python >=3.12 (older releases are yanked).
         python-version: '3.12'
+        cache: pip
+        cache-dependency-path: requirements.txt
 
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install pandas numpy scikit-learn pykalman supabase alpaca-py getfactormodels yfinance pandas_datareader lightgbm
+        pip install -r requirements.txt
 
     # Required GitHub Actions secrets (names must match modules/alpaca_client.py):
     #   SUPABASE_URL, SUPABASE_KEY
@@ -58,7 +60,8 @@ jobs:
         PY
 
     # Optional: THETADATA_API_KEY — weekly ATM IV append into option_iv_history (#8).
-    # Soft-skip if secret absent; continue-on-error so a ThetaData/pip failure
+    # thetadata and python-dotenv are installed from requirements.txt above.
+    # Soft-skip if secret absent; continue-on-error so a ThetaData failure
     # never blocks the factor model + Supabase export (2026-11-15 regression).
     - name: Refresh option IV history (ThetaData EOD append)
       continue-on-error: true
@@ -71,7 +74,6 @@ jobs:
           echo "THETADATA_API_KEY not set — skipping IV refresh (no demo IV invented)."
           exit 0
         fi
-        pip install thetadata python-dotenv
         PYTHONPATH=. python3 scripts/refresh_option_iv_history.py --days 7
 
     - name: Execute Model and Sync to Supabase

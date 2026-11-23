@@ -1,0 +1,17 @@
+# Python 3.12. Exact pins for third-party imports in main.py, modules/,
+# scripts/, and tests/, plus packages the workflows already install
+# (alpaca-py, getfactormodels, python-dotenv).
+alpaca-py==0.45.0
+databento==0.90.0
+getfactormodels==0.0.37
+lightgbm==4.7.0
+numpy==2.5.5
+pandas==3.1.1
+pandas-datareader==0.11.1
+pykalman==0.11.2
+python-dotenv==1.2.4
+scikit-learn==1.9.1
+scipy==1.18.1
+supabase==2.34.1
+thetadata==1.0.18
+yfinance==1.8.0

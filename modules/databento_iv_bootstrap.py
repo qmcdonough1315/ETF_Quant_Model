@@ -494,6 +494,15 @@ def cbbo_df_to_option_day(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]:
+    """
+    Daily unadjusted closes for matching option strikes / NBBO quotes.
+
+    Option strikes and OPRA bid/ask are denominated in actual traded (raw)
+    underlying prices. Using yfinance ``auto_adjust=True`` (or ``Adj Close``)
+    back-adjusts for splits/dividends and can pick the wrong ATM strike or
+    imply nonsense IVs on ex-div / post-split history. Request
+    ``auto_adjust=False`` and read the ``Close`` column — not ``Adj Close``.
+    """
     import yfinance as yf
 
     raw = yf.download(
@@ -501,7 +510,7 @@ def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]
         start=start.isoformat(),
         end=(end + timedelta(days=3)).isoformat(),
         interval="1d",
-        auto_adjust=True,
+        auto_adjust=False,
         progress=False,
     )
     if raw is None or len(raw) == 0:
@@ -514,6 +523,14 @@ def spot_from_yfinance(ticker: str, start: date, end: date) -> dict[date, float]
     for ts, px in close.dropna().items():
         out[pd.Timestamp(ts).date()] = float(px)
     return out
+
+
+def latest_weekday(as_of: Optional[date] = None) -> date:
+    """Most recent Mon–Fri on or before as_of (default: today in America/New_York)."""
+    d = as_of or datetime.now(ET).date()
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
 
 
 def download_eod_cbbo_day(
@@ -535,6 +552,64 @@ def download_eod_cbbo_day(
     return data.to_df()
 
 
+def _atm_row_for_day(
+    ticker: str,
+    day: date,
+    spot: float,
+    *,
+    api_key: Optional[str] = None,
+) -> Optional[AtmIvRow]:
+    cbbo = download_eod_cbbo_day(ticker, day, api_key=api_key)
+    opt_day = cbbo_df_to_option_day(cbbo)
+    picked = pick_atm_iv_for_day(opt_day, spot, day)
+    if picked is None:
+        return None
+    return AtmIvRow(
+        as_of_date=picked.as_of_date,
+        ticker=ticker,
+        atm_iv=picked.atm_iv,
+        dte=picked.dte,
+        call_iv=picked.call_iv,
+        put_iv=picked.put_iv,
+        spot=picked.spot,
+        call_strike=picked.call_strike,
+        put_strike=picked.put_strike,
+        call_mid=picked.call_mid,
+        put_mid=picked.put_mid,
+        source=SOURCE,
+    )
+
+
+def _charge_day_cost(
+    ticker: str,
+    day: date,
+    budget_remaining: list[float],
+    *,
+    api_key: Optional[str] = None,
+) -> bool:
+    """
+    Reserve get_cost for one EOD window against budget_remaining.
+
+    Returns False if the day cannot fit (and does not charge).
+    """
+    s, e = eod_window_bounds(day)
+    day_cost = get_cost_usd(
+        schema="cbbo-1m",
+        symbols=[parent_symbol(ticker)],
+        start=s,
+        end=e,
+        api_key=api_key,
+    )
+    if day_cost > budget_remaining[0]:
+        print(
+            f"[databento-iv] stop at {ticker} {day}: "
+            f"day_cost=${day_cost:.4f} > remaining=${budget_remaining[0]:.4f}"
+        )
+        return False
+    budget_remaining[0] -= day_cost
+    return True
+
+
 def bootstrap_symbol_eod(
     ticker: str,
     start: date,
@@ -545,7 +620,7 @@ def bootstrap_symbol_eod(
     pause_every: int = 20,
 ) -> list[AtmIvRow]:
     """
-    Download EOD CBBO windows day-by-day and reduce to ATM IV rows.
+    Download EOD CBBO windows day-by-day (oldest→newest) and reduce to ATM IV.
 
     budget_remaining: optional single-element list mutated as costs accrue
     (stop when exhausted).
@@ -561,47 +636,108 @@ def bootstrap_symbol_eod(
         if day not in spots:
             continue
         try:
-            if budget_remaining is not None:
-                s, e = eod_window_bounds(day)
-                day_cost = get_cost_usd(
-                    schema="cbbo-1m",
-                    symbols=[parent_symbol(ticker)],
-                    start=s,
-                    end=e,
-                    api_key=api_key,
-                )
-                if day_cost > budget_remaining[0]:
-                    print(
-                        f"[databento-iv] skip {ticker} {day}: "
-                        f"day_cost=${day_cost:.4f} > remaining=${budget_remaining[0]:.4f}"
-                    )
-                    break
-                budget_remaining[0] -= day_cost
-            cbbo = download_eod_cbbo_day(ticker, day, api_key=api_key)
-            opt_day = cbbo_df_to_option_day(cbbo)
-            picked = pick_atm_iv_for_day(opt_day, spots[day], day)
-            if picked is None:
-                continue
-            rows.append(
-                AtmIvRow(
-                    as_of_date=picked.as_of_date,
-                    ticker=ticker,
-                    atm_iv=picked.atm_iv,
-                    dte=picked.dte,
-                    call_iv=picked.call_iv,
-                    put_iv=picked.put_iv,
-                    spot=picked.spot,
-                    call_strike=picked.call_strike,
-                    put_strike=picked.put_strike,
-                    call_mid=picked.call_mid,
-                    put_mid=picked.put_mid,
-                    source=SOURCE,
-                )
-            )
+            if budget_remaining is not None and not _charge_day_cost(
+                ticker, day, budget_remaining, api_key=api_key
+            ):
+                break
+            row = _atm_row_for_day(ticker, day, spots[day], api_key=api_key)
+            if row is not None:
+                rows.append(row)
         except Exception as exc:  # noqa: BLE001
             print(f"[databento-iv] {ticker} {day} failed: {exc}")
         if pause_every and i % pause_every == 0:
             print(f"[databento-iv] {ticker}: {i}/{len(days)} days, {len(rows)} IV rows")
+    return rows
+
+
+def bootstrap_eod_backwards(
+    tickers: Iterable[str],
+    start: date,
+    end: date,
+    *,
+    api_key: Optional[str] = None,
+    budget_remaining: Optional[list[float]] = None,
+    pause_every: int = 20,
+    checkpoint_path: Optional[Path] = None,
+) -> list[AtmIvRow]:
+    """
+    Fill EOD ATM IV newest→oldest, day-major across tickers.
+
+    For each weekday from ``end`` back to ``start``, pull every ticker before
+    moving to an older day. Stops when the next get_cost would exceed
+    ``budget_remaining`` so recent history stays aligned across the set.
+    """
+    tickers_t = [str(t).upper() for t in tickers]
+    spots_by_ticker = {
+        t: spot_from_yfinance(t, start, end) for t in tickers_t
+    }
+    rows: list[AtmIvRow] = []
+    days = list(reversed(trading_days(start, end)))
+    completed_days = 0
+    oldest_kept: Optional[date] = None
+    for i, day in enumerate(days, 1):
+        if budget_remaining is not None and budget_remaining[0] <= 0:
+            print(f"[databento-iv] budget exhausted before day {day}")
+            break
+        # Only attempt tickers with a spot; keep the day aligned when possible.
+        day_tickers = [t for t in tickers_t if day in spots_by_ticker[t]]
+        if not day_tickers:
+            continue
+        if budget_remaining is not None:
+            # Preflight full-day cost so we don't keep a partial oldest day.
+            day_costs: dict[str, float] = {}
+            try:
+                for ticker in day_tickers:
+                    s, e = eod_window_bounds(day)
+                    day_costs[ticker] = get_cost_usd(
+                        schema="cbbo-1m",
+                        symbols=[parent_symbol(ticker)],
+                        start=s,
+                        end=e,
+                        api_key=api_key,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[databento-iv] get_cost failed for {day}: {exc}")
+                continue
+            day_total = sum(day_costs.values())
+            if day_total > budget_remaining[0]:
+                print(
+                    f"[databento-iv] stop before {day}: "
+                    f"day_total=${day_total:.4f} > remaining=${budget_remaining[0]:.4f}"
+                )
+                break
+            budget_remaining[0] -= day_total
+
+        day_rows = 0
+        for ticker in day_tickers:
+            try:
+                row = _atm_row_for_day(
+                    ticker,
+                    day,
+                    spots_by_ticker[ticker][day],
+                    api_key=api_key,
+                )
+                if row is not None:
+                    rows.append(row)
+                    day_rows += 1
+            except Exception as exc:  # noqa: BLE001
+                print(f"[databento-iv] {ticker} {day} failed: {exc}")
+        if day_rows:
+            completed_days += 1
+            oldest_kept = day
+        if pause_every and i % pause_every == 0:
+            left = (
+                f"${budget_remaining[0]:.2f}"
+                if budget_remaining is not None
+                else "n/a"
+            )
+            print(
+                f"[databento-iv] backwards: {i}/{len(days)} weekdays scanned, "
+                f"{completed_days} days with rows, {len(rows)} IV rows, "
+                f"oldest={oldest_kept}, budget left {left}"
+            )
+            if checkpoint_path is not None and rows:
+                write_artifact(rows_to_frame(rows), checkpoint_path)
     return rows
 
 
@@ -639,30 +775,54 @@ def run_bootstrap(
     artifact_path: Optional[Path] = None,
     upsert: bool = False,
     force: bool = False,
+    backwards: bool = False,
 ) -> pd.DataFrame:
-    report = estimate_cost_report(tickers, start=start, end=end, budget_usd=budget_usd)
+    tickers_t = [str(t).upper() for t in tickers]
+    report = estimate_cost_report(tickers_t, start=start, end=end, budget_usd=budget_usd)
     eod_line = next(x for x in report["lines"] if x["mode"] == "eod_window")
     est = float(eod_line["cost_usd"] or 0.0)
     print(render_cost_markdown(report))
-    if est > budget_usd and not force:
+    if est > budget_usd and not force and not backwards:
         raise SystemExit(
             f"EOD estimate ${est:.2f} exceeds budget ${budget_usd:.2f}. "
-            "Narrow --tickers/--start/--end or pass --force after reviewing get_cost."
+            "Narrow --tickers/--start/--end, pass --backwards to fill newest→oldest "
+            "until the budget, or pass --force after reviewing get_cost."
+        )
+    if backwards and est > budget_usd:
+        print(
+            f"[databento-iv] estimate ${est:.2f} > budget ${budget_usd:.2f}; "
+            "backwards mode will stop when live get_cost exhausts the budget."
         )
 
     budget = [float(budget_usd)]
-    all_rows: list[AtmIvRow] = []
     out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
-    for ticker in tickers:
-        print(f"[databento-iv] {ticker} {start} → {end} (budget left ${budget[0]:.2f})")
-        rows = bootstrap_symbol_eod(
-            ticker, start, end, budget_remaining=budget
+    if backwards:
+        print(
+            f"[databento-iv] backwards fill {','.join(tickers_t)} "
+            f"{end} → {start} (budget ${budget_usd:.2f})"
         )
-        all_rows.extend(rows)
-        write_artifact(rows_to_frame(all_rows), out)
-        print(f"[databento-iv] {ticker}: {len(rows)} days")
-        if budget[0] <= 0:
-            break
+        all_rows = bootstrap_eod_backwards(
+            tickers_t,
+            start,
+            end,
+            budget_remaining=budget,
+            checkpoint_path=out,
+        )
+    else:
+        all_rows = []
+        for ticker in tickers_t:
+            print(
+                f"[databento-iv] {ticker} {start} → {end} "
+                f"(budget left ${budget[0]:.2f})"
+            )
+            rows = bootstrap_symbol_eod(
+                ticker, start, end, budget_remaining=budget
+            )
+            all_rows.extend(rows)
+            write_artifact(rows_to_frame(all_rows), out)
+            print(f"[databento-iv] {ticker}: {len(rows)} days")
+            if budget[0] <= 0:
+                break
 
     df = rows_to_frame(all_rows)
     # Ensure source column is databento.

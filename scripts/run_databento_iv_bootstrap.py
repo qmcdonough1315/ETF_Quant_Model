@@ -3,12 +3,16 @@
 Download Databento OPRA EOD NBBO (cbbo-1m, 15:50–16:00 ET) for Phase 1 ETFs,
 reduce to ATM ~30 DTE IV, write option_iv_history-compatible CSV.
 
-Safety: estimates cost first and refuses to run if estimate > --budget unless --force.
+Safety: estimates cost first and refuses to run if estimate > --budget unless
+--force or --backwards. Live pulls still stop when get_cost exhausts --budget.
 Requires DATABENTO_API_KEY for live pulls.
 
 Example:
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --cost-only
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --tickers SPY --start 2024-01-01 --end 2024-01-31
+  PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py \\
+    --tickers SPY,QQQ,IWM --start 2019-11-10 --end 2026-11-20 \\
+    --budget 125 --backwards
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from modules.databento_iv_bootstrap import (
     DEFAULT_BUDGET_USD,
     DEFAULT_END,
     DEFAULT_START,
+    latest_weekday,
     run_bootstrap,
     run_cost_estimate,
 )
@@ -39,7 +44,12 @@ def main() -> None:
         default=",".join(PHASE1_OPTIONABLE_ETFS),
     )
     parser.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
-    parser.add_argument("--end", type=date.fromisoformat, default=DEFAULT_END)
+    parser.add_argument(
+        "--end",
+        type=date.fromisoformat,
+        default=None,
+        help=f"Inclusive end date (default: latest weekday, or {DEFAULT_END} without --backwards)",
+    )
     parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_USD)
     parser.add_argument(
         "--artifact",
@@ -57,18 +67,29 @@ def main() -> None:
         help="Allow download even if estimate exceeds budget (still stops when live costs exhaust budget)",
     )
     parser.add_argument(
+        "--backwards",
+        action="store_true",
+        help=(
+            "Fill newest→oldest, day-major across tickers, until --budget is "
+            "exhausted (skips the upfront estimate hard-stop)"
+        ),
+    )
+    parser.add_argument(
         "--upsert",
         action="store_true",
         help="Upsert into Supabase option_iv_history when credentials exist",
     )
     args = parser.parse_args()
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+    end = args.end
+    if end is None:
+        end = latest_weekday() if args.backwards else DEFAULT_END
 
     if args.cost_only:
         run_cost_estimate(
             tickers=tickers,
             start=args.start,
-            end=args.end,
+            end=end,
             budget_usd=float(args.budget),
         )
         return
@@ -76,11 +97,12 @@ def main() -> None:
     run_bootstrap(
         tickers,
         start=args.start,
-        end=args.end,
+        end=end,
         budget_usd=float(args.budget),
         artifact_path=args.artifact,
         upsert=bool(args.upsert),
         force=bool(args.force),
+        backwards=bool(args.backwards),
     )
 
 

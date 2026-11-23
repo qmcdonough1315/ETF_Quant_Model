@@ -193,6 +193,32 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+def n_error_windows_from_card(card: dict[str, Any]) -> int:
+    """Sum failed rebalance windows recorded on a research card.
+
+    Reads ``n_error_windows`` from the period row, then from the ETF sleeve
+    summary. Missing values count as zero (older cards predate the field).
+    """
+    total = 0
+    for period in card.get("periods") or []:
+        if isinstance(period, dict):
+            total += _error_window_count(period)
+    return total
+
+
+def _error_window_count(period: dict[str, Any]) -> int:
+    etf = period.get("etf") if isinstance(period.get("etf"), dict) else {}
+    for source in (period, etf):
+        raw = source.get("n_error_windows") if isinstance(source, dict) else None
+        if raw is None:
+            continue
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
 def markdown_period_table(card: dict[str, Any]) -> str:
     """Concise front-page markdown table for the research card."""
     peer = card.get("assumptions", {}).get("headline_peer", config.RESEARCH_HEADLINE_PEER)
@@ -250,6 +276,10 @@ def render_report_markdown(card: dict[str, Any]) -> str:
             f"weights `{a.get('weighting')}` · rf={a.get('risk_free_rate')}"
         ),
         f"- Headline peer: `{a.get('headline_peer')}`",
+        (
+            f"- n_error_windows: {n_error_windows_from_card(card)} "
+            "(failed rebalance windows excluded from metrics)"
+        ),
         "",
         a.get("note", ""),
         "",
@@ -273,7 +303,8 @@ def render_report_markdown(card: dict[str, Any]) -> str:
         etf = p.get("etf") or {}
         lines.append(
             f"- ETF sleeve: {_pct(etf.get('total_return'))} · Sharpe {_num(etf.get('sharpe'))} · "
-            f"avg turnover {_num(etf.get('avg_turnover'), 3)}"
+            f"avg turnover {_num(etf.get('avg_turnover'), 3)} · "
+            f"n_error_windows={_error_window_count(p)}"
         )
         opt = p.get("options") or {}
         lines.append(

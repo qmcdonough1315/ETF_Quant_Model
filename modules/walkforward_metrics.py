@@ -14,6 +14,18 @@ def periods_per_year_from_step(rebalance_step_months: int) -> float:
     return 12.0 / float(rebalance_step_months)
 
 
+def exclude_error_windows(frame: pd.DataFrame) -> pd.DataFrame:
+    """Drop rebalance windows recorded with Status='error'.
+
+    A failed fit is not a 0% return. Sharpe, drawdown, hit rate, and turnover
+    must be computed on this view. Frames with no Status column are unchanged.
+    """
+    if frame is None or len(frame) == 0 or "Status" not in getattr(frame, "columns", []):
+        return frame
+    status = frame["Status"].astype(str).str.strip().str.lower()
+    return frame.loc[status != "error"].copy()
+
+
 def calculate_sharpe_ratio(
     returns_series: pd.Series,
     risk_free_rate: float = 0.03,
@@ -83,8 +95,13 @@ def summarize_period_returns(
     periods_per_year: float,
     benchmark_returns: Optional[pd.Series] = None,
 ) -> dict:
-    """Roll up a single return series into research-card metrics."""
-    rets = pd.to_numeric(period_returns, errors="coerce").fillna(0.0).astype(float)
+    """Roll up a single return series into research-card metrics.
+
+    NaN returns are dropped. They mark a failed or missing window, not a 0%
+    return. Filling them with 0 understates volatility and flatters Sharpe.
+    """
+    original = pd.to_numeric(period_returns, errors="coerce").astype(float)
+    rets = original.dropna()
     tot = total_return_from_path(rets)
     final_value = float(initial_capital) * (1.0 + tot)
     out = {
@@ -98,12 +115,14 @@ def summarize_period_returns(
         "excess_total_vs_benchmark": float("nan"),
     }
     if benchmark_returns is not None:
-        b = pd.to_numeric(benchmark_returns, errors="coerce").fillna(0.0).astype(float)
-        # Align by position when indexes differ but lengths match.
-        if len(b) == len(rets):
-            b = pd.Series(b.to_numpy(), index=rets.index)
+        b_raw = pd.to_numeric(benchmark_returns, errors="coerce")
+        # Align by position when indexes differ but lengths match the raw series,
+        # then drop the same windows the strategy return dropped.
+        if len(b_raw) == len(original):
+            b_raw = pd.Series(b_raw.to_numpy(), index=original.index)
         else:
-            b = b.reindex(rets.index).fillna(0.0)
+            b_raw = b_raw.reindex(original.index)
+        b = b_raw.reindex(rets.index).fillna(0.0).astype(float)
         out["hit_rate_vs_benchmark"] = hit_rate(rets, b)
         out["excess_total_vs_benchmark"] = tot - total_return_from_path(b)
     return out

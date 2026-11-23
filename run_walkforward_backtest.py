@@ -40,7 +40,12 @@ from modules.research_card import (
     required_benchmark_tickers,
     write_json,
 )
-from modules.walkforward_metrics import exclude_error_windows, periods_per_year_from_step
+from modules.walkforward_metrics import (
+    calculate_sharpe_ratio_from_period_rf,
+    exclude_error_windows,
+    holding_window_rf_series,
+    periods_per_year_from_step,
+)
 
 
 def resolve_period(
@@ -205,9 +210,7 @@ def run_walkforward_backtest(
             try:
                 hist_candidates = hist_returns.loc[:, candidate_cols]
                 beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
-                forecast_report = generate_factor_forecasts(
-                    hist_factors, hist_macro, threshold=config.MIN_FACTOR_THRESHOLD
-                )
+                forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
                 top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
                     beta_profiles,
                     forecast_report,
@@ -292,6 +295,16 @@ def run_walkforward_backtest(
     if results_df.empty:
         return results_df
 
+    rf_monthly = factors["RF"] if "RF" in factors.columns else None
+    period_rf, rf_source = holding_window_rf_series(
+        results_df["Holding_Start"],
+        results_df["Holding_End"],
+        rf_monthly,
+        fallback_annual=risk_free_rate,
+        periods_per_year=periods_per_year,
+    )
+    results_df["Period_RF"] = period_rf.to_numpy()
+
     metric_df = exclude_error_windows(results_df)
     n_error_windows = int(len(results_df) - len(metric_df))
 
@@ -323,17 +336,29 @@ def run_walkforward_backtest(
             "equal_weight": bool(equal_weight),
             "n_windows": int(len(results_df)),
             "n_error_windows": n_error_windows,
+            "risk_free_source": rf_source,
         },
+    )
+    strat_summary["sharpe"] = calculate_sharpe_ratio_from_period_rf(
+        metric_df[ret_col] if ret_col in metric_df.columns else pd.Series(dtype=float),
+        metric_df["Period_RF"] if len(metric_df) else pd.Series(dtype=float),
+        periods_per_year,
     )
 
     bench_summaries: dict[str, dict[str, Any]] = {}
     for bid in bench_specs:
         col = f"{bid}_Return_{horizon_label}"
+        bench_returns = metric_df[col] if col in metric_df.columns else pd.Series(dtype=float)
         bench_summaries[bid] = metrics_payload(
-            metric_df[col] if col in metric_df.columns else pd.Series(dtype=float),
+            bench_returns,
             initial_capital=initial_capital,
             risk_free_rate=risk_free_rate,
             periods_per_year=periods_per_year,
+        )
+        bench_summaries[bid]["sharpe"] = calculate_sharpe_ratio_from_period_rf(
+            bench_returns,
+            metric_df["Period_RF"] if len(metric_df) else pd.Series(dtype=float),
+            periods_per_year,
         )
 
     print("\n" + "=" * 80)
@@ -395,6 +420,11 @@ def run_walkforward_backtest(
         f"n_error_windows={n_error_windows} "
         "(failed rebalances excluded from Sharpe, drawdown, and turnover)"
     )
+    print(
+        f"Sharpe RF source={rf_source} "
+        f"(average Ken French RF inside each holding window; "
+        f"flat {risk_free_rate:.2%} annual only as fallback)"
+    )
 
     if cost_sensitivity and "Gross_Return" in metric_df.columns and len(metric_df):
         ladder = apply_cost_ladder(
@@ -404,6 +434,7 @@ def run_walkforward_backtest(
             initial_capital=initial_capital,
             risk_free_rate=risk_free_rate,
             periods_per_year=periods_per_year,
+            period_rf=metric_df["Period_RF"],
         )
         print("\n" + "=" * 80)
         print("EQUITY COST SENSITIVITY (same gross path / turnover; 0 / 5 / 10 bps)")
@@ -427,6 +458,7 @@ def run_walkforward_backtest(
     results_df.attrs["periods_per_year"] = periods_per_year
     results_df.attrs["initial_capital"] = initial_capital
     results_df.attrs["risk_free_rate"] = risk_free_rate
+    results_df.attrs["risk_free_source"] = rf_source
     results_df.attrs["cost_bps_one_way"] = cost_bps_one_way
     results_df.attrs["start_date"] = start_date
     results_df.attrs["end_date"] = end_date

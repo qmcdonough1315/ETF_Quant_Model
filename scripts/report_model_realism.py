@@ -39,9 +39,7 @@ def main() -> int:
     prices, factors, macro = fetch_all_data(config.ETF_POPULATION)
     factors_pit = ken_french_asof(factors, factors.index.max())
     beta_profiles = run_kalman_filter_regressions(prices, factors_pit)
-    forecast_report = generate_factor_forecasts(
-        factors_pit, macro, threshold=config.MIN_FACTOR_THRESHOLD
-    )
+    forecast_report = generate_factor_forecasts(factors_pit, macro)
     top_picks, _betas, scores_df = score_and_rank_funds(
         beta_profiles=beta_profiles,
         forecast_report=forecast_report,

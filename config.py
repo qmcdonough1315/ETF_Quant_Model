@@ -122,9 +122,25 @@ ETF_CATEGORY_BY_TICKER = {
 }
 
 # Model Parameters
-MIN_FACTOR_THRESHOLD = 0.01
 ALPHA_SHRINKAGE_WEIGHT = 0.75  # 75% weight to fund's alpha, 25% to the group mean
 FORECAST_HORIZON_MONTHS = 3  # Holding / forecast horizon in months
+
+# LightGBM settings for the factor-premium forecast (modules/factor_forecaster.py).
+# Same values that used to be inlined on LGBMRegressor, so live fits are unchanged.
+FACTOR_GBM_PARAMS = {
+    "n_estimators": 200,
+    "max_depth": 5,
+    "learning_rate": 0.02,
+    "random_state": 42,
+    "verbosity": -1,
+}
+
+# Fund score uses an EWM of the latest Kalman states (modules/fund_scorer.py).
+FUND_SCORE_EWM_TAIL_MONTHS = 3
+FUND_SCORE_EWM_SPAN = 2
+
+# Monthly-return window inside portfolio_optimizer._horizon_vol.
+HORIZON_VOL_LOOKBACK_MONTHS = 12
 
 # Ridge-seeded Kalman filter (modules/dynamic_beta_estimator.py)
 # Random-walk transition noise on the state (alpha + factor betas).
@@ -177,9 +193,9 @@ HML_CMA_TILT_INTENSITY = 1.0
 
 # Walk-forward research defaults (see BACKTEST_PERIODS.md)
 # One-way equity cost in bps charged on each dollar traded at rebalance
-# (buys and sells). Canonical headline still *prints* the assumption explicitly;
-# 0 bps is research-optimistic — always also report the sensitivity ladder.
-BACKTEST_EQUITY_COST_BPS_ONE_WAY = 0.0
+# (buys and sells). Headline runs pay 5 bps. The 0/5/10 ladder is
+# BACKTEST_EQUITY_COST_SENSITIVITY_BPS (--cost-sensitivity).
+BACKTEST_EQUITY_COST_BPS_ONE_WAY = 5.0
 BACKTEST_EQUITY_COST_SENSITIVITY_BPS = (0.0, 5.0, 10.0)
 BACKTEST_DEFAULT_PERIOD = "FULL"
 # Frozen windows for Wave A research. end=None → use latest available month in data.

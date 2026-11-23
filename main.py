@@ -94,11 +94,7 @@ def main():
     beta_profiles = run_kalman_filter_regressions(prices, factors_pit)
 
     # 3. Forecast Factor Returns
-    forecast_report = generate_factor_forecasts(
-        factors_pit,
-        macro,
-        threshold=config.MIN_FACTOR_THRESHOLD,
-    )
+    forecast_report = generate_factor_forecasts(factors_pit, macro)
 
     print(f"--- PREDICTED {config.FORECAST_HORIZON_MONTHS}-MONTH FACTOR EXCESS RETURNS ---")
     for factor, ret in forecast_report["predictions"].items():

@@ -153,6 +153,14 @@ Output: `Target_Weight` vector consumed by the paper DCA / Alpaca equity propose
 - portfolio category caps, and
 - tax-loss harvest **substitutes** (closest same-sleeve peer in beta space).
 
+Walk-forward rebalances do not treat that list as if every name had existed for the whole sample.
+`data/etf_universe_history.csv` (`ticker`, `inception_date`, `delist_date`) records listing dates for the names currently in `ETF_CATEGORIES`.
+`universe_asof(date)` keeps tickers whose inception is at least 12 months before the rebalance and that are not yet delisted.
+Inception dates in the shipped file are Yahoo first-trade dates (UTC) for those survivors.
+`RHS` has no Yahoo listing under that symbol after the June 2023 rename to `RSPS`; the row uses the surviving fund's first-trade date (2006-11-07), not a delisting.
+**Delisted ETFs must be added from a survivorship-free source** (CRSP or an equivalent survivorship-free ETF database) before a backtest can be treated as free of survivorship bias.
+A blank `delist_date` means the name is still listed; a ticker that is not in the file is not eligible.
+
 ---
 
 ## 7. Execution & operating cadence

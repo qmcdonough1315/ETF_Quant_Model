@@ -294,7 +294,7 @@ Pick **one canonical full sample** plus **stress slices**. Freeze them in `confi
 
 | ID | Window (month-end rebalance) | What it tests |
 |---|---|---|
-| `FULL` | **2019-01 → 2025-12** (or latest settled month) | Headline OOS-ish span post most modern ETF listings |
+| `FULL` | **2019-01 → 2024-06** | Headline span; ends before locked `HOLD_OUT` so tuning does not see the report card |
 | `HOLD_OUT` | **2024-07 → latest** | True report card; **do not tune** knobs on this after locking |
 | `COVID` | **2020-01 → 2020-12** | Crash + rebound; factor + vol together |
 | `BEAR_22` | **2022-01 → 2022-12** | Inflation / rates bear; value-growth rotation |

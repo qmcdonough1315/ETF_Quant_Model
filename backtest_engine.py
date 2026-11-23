@@ -1,11 +1,11 @@
 import pandas as pd
 import config
 
-from modules.backtest_returns import net_period_return, normalize_weights, portfolio_period_return
+from modules.backtest_returns import net_period_return, normalize_weights, portfolio_period_detail
 from modules.fund_scorer import score_and_rank_funds
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
-from modules.point_in_time import ken_french_asof
+from modules.point_in_time import ken_french_asof, universe_asof
 
 
 def _period_label(ts) -> str:
@@ -45,6 +45,10 @@ def run_historical_backtest(
     print(f"Starting Backtest from {start_date} to {end_date}")
     print(f"Holding / rebalance horizon: {rebalance_step_months} months | {mode}")
     print(f"Equity cost: {cost_bps_one_way:.1f} bps one-way")
+    print(
+        "Point-in-time candidates: universe_asof "
+        "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
+    )
     print(f"Initial Capital: ${initial_capital:,.2f}\n")
 
     all_dates = df_etfs.index
@@ -67,18 +71,24 @@ def run_historical_backtest(
         hist_factors = ken_french_asof(df_factors, current_date)
         hist_macro = df_macro.loc[:current_date]
 
-        beta_profiles = run_kalman_filter_regressions(hist_etfs, hist_factors)
-        forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
-
-        top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
-            beta_profiles,
-            forecast_report,
-            prices=hist_etfs,
-            max_holdings=max_holdings,
-        )
+        eligible = set(universe_asof(current_date))
+        candidate_cols = [c for c in hist_etfs.columns if str(c).upper() in eligible]
+        if candidate_cols:
+            hist_candidates = hist_etfs.loc[:, candidate_cols]
+            beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
+            forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
+            top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
+                beta_profiles,
+                forecast_report,
+                prices=hist_candidates,
+                max_holdings=max_holdings,
+            )
+        else:
+            top_picks_df = pd.DataFrame()
 
         cost = 0.0
         turnover = 0.0
+        window_warnings: tuple[str, ...] = ()
         if top_picks_df.empty:
             print("No valid picks returned. Holding cash.")
             period_return = 0.0
@@ -87,9 +97,11 @@ def run_historical_backtest(
             selected_tickers = top_picks_df["Ticker"].tolist()
             period_returns = df_etfs.loc[holding_dates, selected_tickers]
             weights = top_picks_df.set_index("Ticker")["Target_Weight"]
-            gross = portfolio_period_return(
+            detail = portfolio_period_detail(
                 period_returns, weights, equal_weight=equal_weight
             )
+            window_warnings = detail.warnings
+            gross = detail.gross_return
             w_new = normalize_weights(weights)
             if equal_weight:
                 w_new = pd.Series(
@@ -126,7 +138,10 @@ def run_historical_backtest(
                 "Turnover": turnover,
                 "Cost": cost,
                 "Strategy_Value": portfolio_value,
+                "Warnings": "; ".join(window_warnings),
             }
         )
+        if window_warnings:
+            print(f"Warning on {_period_label(current_date)}: {window_warnings[0]}")
 
     return pd.DataFrame(history)

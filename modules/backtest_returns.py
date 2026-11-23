@@ -7,7 +7,7 @@ Equal-weight mean is retained only as an explicit ablation.
 
 from __future__ import annotations
 
-from typing import Mapping, Optional, Union
+from typing import Mapping, NamedTuple, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -32,11 +32,74 @@ def normalize_weights(weights: WeightLike, tickers: Optional[list[str]] = None) 
     return w / total
 
 
+class PeriodReturnDetail(NamedTuple):
+    """Holding-window return plus any cash-for-missing-month warnings."""
+
+    gross_return: float
+    warnings: tuple[str, ...]
+
+
 def compounded_ticker_returns(period_returns: pd.DataFrame) -> pd.Series:
-    """Compound each column over the holding window: Π(1+r) - 1."""
+    """Compound each column over the holding window: Π(1+r) - 1.
+
+    ``skipna=False`` so a missing month stays missing. The default ``skipna=True``
+    drops that month and treats it as a 0% return.
+    """
     if period_returns is None or period_returns.empty:
         return pd.Series(dtype=float)
-    return (1.0 + period_returns.astype(float)).prod(axis=0) - 1.0
+    return (1.0 + period_returns.astype(float)).prod(axis=0, skipna=False) - 1.0
+
+
+def portfolio_period_detail(
+    period_returns: pd.DataFrame,
+    weights: Optional[WeightLike] = None,
+    *,
+    equal_weight: bool = False,
+) -> PeriodReturnDetail:
+    """
+    Holding-window portfolio return.
+
+    Default: Σ w_i r_i with production weights. A held name whose column is in
+    the window but has a missing month (NaN after compounding) contributes 0 —
+    that weight is cash — and is listed in ``warnings``. Its weight is not
+    handed to the other names. Weights for tickers the caller left out of the
+    frame are dropped and the remaining present names are renormalized, which
+    is how benchmark blends omit a ticker that was never in the panel.
+    """
+    if period_returns is None or period_returns.empty:
+        return PeriodReturnDetail(0.0, ())
+
+    compounded = compounded_ticker_returns(period_returns)
+    compounded.index = compounded.index.map(lambda x: str(x).upper())
+    compounded = compounded[~compounded.index.duplicated(keep="first")]
+    compounded = compounded.replace([np.inf, -np.inf], np.nan)
+    columns = list(compounded.index)
+    if not columns:
+        return PeriodReturnDetail(0.0, ())
+
+    if equal_weight or weights is None:
+        held = pd.Series(1.0 / len(columns), index=columns, dtype=float)
+    else:
+        held = normalize_weights(weights, tickers=columns)
+        if float(held.sum()) <= 0:
+            held = pd.Series(1.0 / len(columns), index=columns, dtype=float)
+
+    missing: list[str] = []
+    gross = 0.0
+    for ticker, weight in held.items():
+        if float(weight) <= 0.0:
+            continue
+        value = compounded.loc[ticker]
+        if pd.isna(value):
+            missing.append(str(ticker))
+            continue
+        gross += float(weight) * float(value)
+
+    warnings: tuple[str, ...] = ()
+    if missing:
+        names = ", ".join(sorted(set(missing)))
+        warnings = (f"missing month treated as cash: {names}",)
+    return PeriodReturnDetail(float(gross), warnings)
 
 
 def portfolio_period_return(
@@ -45,27 +108,10 @@ def portfolio_period_return(
     *,
     equal_weight: bool = False,
 ) -> float:
-    """
-    Holding-window portfolio return.
-
-    Default: Σ w_i r_i with production weights (renormalized over available names).
-    If equal_weight=True (ablation), use the arithmetic mean of compounded ticker returns.
-    """
-    if period_returns is None or period_returns.empty:
-        return 0.0
-
-    r = compounded_ticker_returns(period_returns)
-    r = r.replace([np.inf, -np.inf], np.nan).dropna()
-    if r.empty:
-        return 0.0
-
-    if equal_weight or weights is None:
-        return float(r.mean())
-
-    w = normalize_weights(weights, tickers=list(r.index))
-    if float(w.sum()) <= 0:
-        return float(r.mean())
-    return float((r * w.reindex(r.index).fillna(0.0)).sum())
+    """Holding-window portfolio return. See ``portfolio_period_detail`` for warnings."""
+    return portfolio_period_detail(
+        period_returns, weights, equal_weight=equal_weight
+    ).gross_return
 
 
 def one_way_turnover(weights_new: WeightLike, weights_old: Optional[WeightLike] = None) -> float:

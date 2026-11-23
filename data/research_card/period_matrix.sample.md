@@ -12,7 +12,7 @@ Allocator view is $100k at 50/50 ETF model / options book. Paper ops may still s
 
 | Period | Story | Combined | vs peer | Sharpe | MDD | Hit vs peer | Options |
 |---|---|---:|---:|---:|---:|---:|---|
-| FULL | Headline span post most modern ETF listings | +42.00% | +4.00% | 0.55 | -18.00% | +55.00% | sample |
+| FULL | Headline span through 2024-06; ends before locked HOLD_OUT | +42.00% | +4.00% | 0.55 | -18.00% | +55.00% | sample |
 | COVID | Crash + rebound | +12.00% | +3.00% | 0.35 | -22.00% | +50.00% | sample |
 | BEAR_22 | Inflation / rates bear | -8.00% | +2.00% | 0.10 | -20.00% | +40.00% | sample |
 | BULL_23_24 | Narrow leadership / calmer vol regime | +28.00% | +4.00% | 0.70 | -8.00% | +60.00% | sample |
@@ -27,9 +27,9 @@ Allocator view is $100k at 50/50 ETF model / options book. Paper ops may still s
 
 ## Period detail
 
-### FULL — Headline span post most modern ETF listings
+### FULL — Headline span through 2024-06; ends before locked HOLD_OUT
 
-- Window: `2019-01-31` → `2025-12-31` · coverage=+92.00%
+- Window: `2019-01-31` → `2024-06-30` · coverage=+92.00%
 - ETF sleeve: +46.20% · Sharpe 0.60 · avg turnover 0.250
 - Options book: status `sample` · +37.80% · n_trades=12
 - VOO: +36.10% · Sharpe 0.50

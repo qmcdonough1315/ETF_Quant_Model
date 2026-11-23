@@ -23,13 +23,13 @@ from modules.backtest_returns import (
     apply_cost_ladder,
     net_period_return,
     normalize_weights,
-    portfolio_period_return,
+    portfolio_period_detail,
 )
 from modules.data_ingestion import fetch_all_data
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
 from modules.fund_scorer import score_and_rank_funds
-from modules.point_in_time import ken_french_asof
+from modules.point_in_time import ken_french_asof, universe_asof
 from modules.research_card import (
     holding_window_return,
     metrics_payload,
@@ -70,7 +70,7 @@ def resolve_period(
 
 def run_walkforward_backtest(
     start_date: str = "2019-01-31",
-    end_date: Optional[str] = "2025-12-31",
+    end_date: Optional[str] = "2024-06-30",
     initial_capital: float = None,
     max_holdings: int = None,
     rebalance_step_months: int = 3,
@@ -118,6 +118,10 @@ def run_walkforward_backtest(
             f"Run --cost-sensitivity for {sens_bps} bps ladder."
         )
     print(f"Universe size: {len(traded_universe)}")
+    print(
+        "Point-in-time candidates: universe_asof "
+        "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
+    )
     print(f"Benchmarks: {', '.join(bench_specs)}")
     print("=" * 70)
 
@@ -172,32 +176,45 @@ def run_walkforward_backtest(
         hist_factors = ken_french_asof(factors, current_date)
         hist_macro = macro.loc[:current_date]
 
+        # Drop names that were not listed (and seasoned) or were already delisted.
+        eligible = set(universe_asof(current_date)) & set(traded_universe)
+        candidate_cols = [c for c in hist_returns.columns if str(c).upper() in eligible]
+
         top_picks_df = pd.DataFrame()
-        try:
-            beta_profiles = run_kalman_filter_regressions(hist_returns, hist_factors)
-            forecast_report = generate_factor_forecasts(
-                hist_factors, hist_macro, threshold=config.MIN_FACTOR_THRESHOLD
-            )
-            top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
-                beta_profiles,
-                forecast_report,
-                prices=hist_returns,
-                max_holdings=max_holdings,
-            )
-            selected_tickers = top_picks_df["Ticker"].tolist() if not top_picks_df.empty else []
-        except Exception as e:  # noqa: BLE001 — keep walk-forward alive on single-date failures
-            print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {e}")
-            selected_tickers = []
+        selected_tickers: list[str] = []
+        if candidate_cols:
+            try:
+                hist_candidates = hist_returns.loc[:, candidate_cols]
+                beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
+                forecast_report = generate_factor_forecasts(
+                    hist_factors, hist_macro, threshold=config.MIN_FACTOR_THRESHOLD
+                )
+                top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
+                    beta_profiles,
+                    forecast_report,
+                    prices=hist_candidates,
+                    max_holdings=max_holdings,
+                )
+                selected_tickers = (
+                    top_picks_df["Ticker"].tolist() if not top_picks_df.empty else []
+                )
+            except Exception as e:  # noqa: BLE001 — keep walk-forward alive on single-date failures
+                print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {e}")
+                selected_tickers = []
+                top_picks_df = pd.DataFrame()
 
         cost = 0.0
         turnover = 0.0
         gross = 0.0
+        window_warnings: tuple[str, ...] = ()
         if selected_tickers and not top_picks_df.empty:
             period_returns = returns_df.loc[holding_dates, selected_tickers]
             weights = top_picks_df.set_index("Ticker")["Target_Weight"]
-            gross = portfolio_period_return(
+            detail = portfolio_period_detail(
                 period_returns, weights, equal_weight=equal_weight
             )
+            gross = detail.gross_return
+            window_warnings = detail.warnings
             w_new = normalize_weights(weights)
             if equal_weight:
                 w_new = pd.Series(1.0 / len(selected_tickers), index=selected_tickers, dtype=float)
@@ -220,7 +237,10 @@ def run_walkforward_backtest(
             "Gross_Return": gross,
             "Turnover": turnover,
             "Cost": cost,
+            "Warnings": "; ".join(window_warnings),
         }
+        if window_warnings:
+            print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {row['Warnings']}")
 
         strategy_value *= 1 + strat_ret
         row["Strategy_Value"] = strategy_value

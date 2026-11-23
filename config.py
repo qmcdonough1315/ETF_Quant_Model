@@ -2,6 +2,8 @@
 Configuration Settings for Institutional Factor Model
 """
 
+from datetime import date, datetime
+
 # Universe grouped by category so portfolio construction can enforce
 # single-name and category concentration limits.
 ETF_CATEGORIES = {
@@ -172,13 +174,15 @@ BACKTEST_EQUITY_COST_SENSITIVITY_BPS = (0.0, 5.0, 10.0)
 BACKTEST_DEFAULT_PERIOD = "FULL"
 # Frozen windows for Wave A research. end=None → use latest available month in data.
 # tune=False means do not fit hyperparameters on that slice (HOLD_OUT).
+# Every tune=True window must end before HOLD_OUT starts so a tuned run has not
+# already seen the report card. Asserted at import (see below).
 BACKTEST_PERIODS = {
     "FULL": {
         "start": "2019-01-31",
-        "end": "2025-12-31",
+        "end": "2024-06-30",
         "rebalance_step_months": 3,
         "tune": True,
-        "label": "Headline span post most modern ETF listings",
+        "label": "Headline span through 2024-06; ends before locked HOLD_OUT",
     },
     "HOLD_OUT": {
         "start": "2024-07-31",
@@ -217,12 +221,48 @@ BACKTEST_PERIODS = {
     },
     "THEME_3_6": {
         "start": "2019-01-31",
-        "end": "2025-12-31",
+        "end": "2024-06-30",
         "rebalance_step_months": 6,
         "tune": True,
-        "label": "6-month hold ablation vs 3-month clock",
+        "label": "6-month hold ablation vs 3-month clock, through 2024-06 (before HOLD_OUT)",
     },
 }
+
+
+def _coerce_period_date(value) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+
+
+def assert_tune_periods_precede_hold_out(periods: dict | None = None) -> None:
+    """Fail if any tune=True window ends on or after HOLD_OUT starts.
+
+    Called at import so a tuned period cannot silently cover the report card.
+    """
+    book = BACKTEST_PERIODS if periods is None else periods
+    assert "HOLD_OUT" in book and book["HOLD_OUT"].get("start"), (
+        "HOLD_OUT must define a start date"
+    )
+    hold_start = _coerce_period_date(book["HOLD_OUT"]["start"])
+    for key, spec in book.items():
+        if not bool(spec.get("tune", False)):
+            continue
+        end = spec.get("end")
+        assert end, (
+            f"{key} is tune=True but has no end date; it overlaps HOLD_OUT "
+            f"which starts {hold_start.isoformat()}"
+        )
+        end_d = _coerce_period_date(end)
+        assert end_d < hold_start, (
+            f"{key} is tune=True and ends {end_d.isoformat()}, which is not before "
+            f"HOLD_OUT starts ({hold_start.isoformat()})"
+        )
+
+
+assert_tune_periods_precede_hold_out()
 
 # ---------------------------------------------------------------------------
 # Research card / walk-forward pack ($100k allocator view)

@@ -433,6 +433,11 @@ MACRO_FRED_SERIES = {
     "VIXCLS": "vix",
 }
 
+# Revised national-accounts series. Backtests take these from ALFRED vintages
+# (fetch_macro_vintages / macro_asof). The other MACRO_FRED_SERIES are market
+# rates or prices and stay on the ordinary FRED slice.
+MACRO_VINTAGE_SERIES = ("CPIAUCSL", "M2SL", "INDPRO")
+
 MACRO_PCT_CHANGE_COLS = [
     "cpi_inflation",
     "money_supply_m2",

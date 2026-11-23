@@ -118,3 +118,191 @@ def universe_asof(
     listed = frame["inception_date"].notna() & (frame["inception_date"] <= cutoff)
     alive = frame["delist_date"].isna() | (frame["delist_date"] > asof)
     return frame.loc[listed & alive, "ticker"].sort_values().tolist()
+
+
+_WARNED_VINTAGE_GAPS: set[str] = set()
+
+
+def _warn_vintage_once(key: str, message: str) -> None:
+    if key in _WARNED_VINTAGE_GAPS:
+        return
+    _WARNED_VINTAGE_GAPS.add(key)
+    print(message)
+
+
+def _decision_deadline(current_date) -> pd.Timestamp:
+    """
+    Last calendar day whose releases are known at `current_date`.
+
+    Walk-forward bars are monthly and labeled on day 1 (Period.to_timestamp).
+    A day-1 timestamp or a monthly Period is the decision at that month-end,
+    so a release later in the same month counts. Any other timestamp is used
+    as that calendar date.
+    """
+    if isinstance(current_date, pd.Period):
+        ts = current_date.to_timestamp(how="end")
+    else:
+        ts = pd.Timestamp(current_date)
+    if pd.isna(ts):
+        raise ValueError(f"invalid as-of date: {current_date!r}")
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    ts = ts.normalize()
+    if bool(ts.is_month_start):
+        ts = (ts + pd.offsets.MonthEnd(0)).normalize()
+    return ts
+
+
+def _slice_market(market: pd.DataFrame | None, current_date) -> pd.DataFrame | None:
+    if market is None:
+        return None
+    return market.loc[:current_date].copy()
+
+
+def _coerce_vintages(vintages: pd.DataFrame | None) -> pd.DataFrame:
+    columns = ["series_id", "date", "realtime_start", "value"]
+    if vintages is None or len(vintages) == 0:
+        return pd.DataFrame(columns=columns)
+    frame = vintages.copy()
+    rename = {}
+    if "observation_date" in frame.columns and "date" not in frame.columns:
+        rename["observation_date"] = "date"
+    if "series" in frame.columns and "series_id" not in frame.columns:
+        rename["series"] = "series_id"
+    if rename:
+        frame = frame.rename(columns=rename)
+    missing = set(columns) - set(frame.columns)
+    if missing:
+        raise ValueError(f"vintages missing columns: {sorted(missing)}")
+    frame["series_id"] = frame["series_id"].astype(str).str.strip().str.upper()
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
+    frame["realtime_start"] = pd.to_datetime(frame["realtime_start"], errors="coerce")
+    frame["value"] = pd.to_numeric(frame["value"], errors="coerce")
+    allowed = set(getattr(config, "MACRO_VINTAGE_SERIES", ("CPIAUCSL", "M2SL", "INDPRO")))
+    frame = frame.loc[frame["series_id"].isin(allowed)]
+    frame = frame.dropna(subset=["series_id", "date", "realtime_start", "value"])
+    return frame.reset_index(drop=True)
+
+
+def _prints_known_at(vintages: pd.DataFrame, deadline: pd.Timestamp) -> pd.DataFrame:
+    """Latest print of each observation whose realtime_start is on or before deadline."""
+    decision_period = deadline.to_period("M")
+    known = vintages.loc[
+        (vintages["realtime_start"] <= deadline)
+        & (vintages["date"].dt.to_period("M") <= decision_period)
+    ].copy()
+    if known.empty:
+        return known
+    known = known.reset_index(drop=True)
+    picked = known.groupby(["series_id", "date"], sort=False)["realtime_start"].idxmax()
+    return known.loc[picked].reset_index(drop=True)
+
+
+def _vintage_feature_frame(prints: pd.DataFrame) -> pd.DataFrame:
+    """Monthly model columns. Revised series that are growth rates use pct_change of the as-of level."""
+    if prints.empty:
+        return pd.DataFrame()
+    levels = prints.copy()
+    levels["period"] = levels["date"].dt.to_period("M")
+    levels = levels.sort_values(["series_id", "period", "date", "realtime_start"])
+    levels = levels.drop_duplicates(["series_id", "period"], keep="last")
+    wide = levels.pivot(index="period", columns="series_id", values="value").sort_index()
+    renamed = wide.rename(
+        columns={
+            sid: config.MACRO_FRED_SERIES[sid]
+            for sid in wide.columns
+            if sid in config.MACRO_FRED_SERIES
+        }
+    )
+    pct_cols = [col for col in renamed.columns if col in config.MACRO_PCT_CHANGE_COLS]
+    level_cols = [col for col in renamed.columns if col not in config.MACRO_PCT_CHANGE_COLS]
+    parts: list[pd.DataFrame] = []
+    if pct_cols:
+        parts.append(renamed[pct_cols].pct_change())
+    if level_cols:
+        parts.append(renamed[level_cols])
+    if not parts:
+        return pd.DataFrame(index=renamed.index)
+    changes = pd.concat(parts, axis=1).sort_index()
+    return changes.dropna(how="all")
+
+
+def _align_features(changes: pd.DataFrame, index: pd.Index) -> pd.DataFrame:
+    if isinstance(index, pd.PeriodIndex):
+        if changes.empty:
+            return pd.DataFrame(index=index, columns=changes.columns)
+        return changes.reindex(index)
+    if changes.empty:
+        return pd.DataFrame(index=index, columns=changes.columns)
+    target_periods = pd.to_datetime(pd.Index(index)).to_period("M")
+    aligned = changes.copy()
+    aligned.index = pd.PeriodIndex(aligned.index, freq="M")
+    aligned = aligned.reindex(target_periods)
+    aligned.index = index
+    return aligned
+
+
+def macro_asof(
+    vintages: pd.DataFrame,
+    current_date,
+    market: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """
+    Point-in-time macro frame for a decision dated `current_date`.
+
+    CPIAUCSL, M2SL, and INDPRO come from ALFRED `vintages`: the latest print
+    with realtime_start on or before the decision date. A revision published
+    after that date is not used. The first release is what remains until a
+    later print is inside the window.
+
+    Unrevised market series (yield curve, credit, stress, dollar, oil, real
+    yield, VIX) are copied from `market.loc[:current_date]` when `market` is
+    given. Pass the revised FRED frame from fetch_macro_indicators there.
+
+    An empty vintage frame leaves those revised columns on the market slice
+    and prints a warning. Callers that only want the vintage columns can omit
+    `market`.
+    """
+    sliced = _slice_market(market, current_date)
+    deadline = _decision_deadline(current_date)
+    normalized = _coerce_vintages(vintages)
+    if normalized.empty:
+        _warn_vintage_once(
+            "missing-vintages",
+            "WARNING: No ALFRED vintages loaded. CPIAUCSL, M2SL, and INDPRO use "
+            "revised FRED values through current_date, so a revision published "
+            "after the decision date is still visible. Set FRED_API_KEY and cache "
+            "data/macro_vintages.csv via fetch_macro_vintages.",
+        )
+        if sliced is None:
+            return pd.DataFrame()
+        return sliced
+
+    changes = _vintage_feature_frame(_prints_known_at(normalized, deadline))
+    if len(changes):
+        changes = changes.loc[: deadline.to_period("M")]
+    if sliced is None:
+        out = changes.copy()
+        if isinstance(out.index, pd.PeriodIndex):
+            out.index = out.index.to_timestamp(how="start")
+        return out
+
+    out = sliced.copy()
+    aligned = _align_features(changes, out.index)
+    known_ids = set(normalized["series_id"])
+    for series_id in config.MACRO_VINTAGE_SERIES:
+        column = config.MACRO_FRED_SERIES.get(series_id)
+        if column is None:
+            continue
+        if column in aligned.columns:
+            out[column] = aligned[column]
+        elif series_id in known_ids and column in out.columns:
+            # Vintage history exists, but nothing in it had been published yet.
+            out[column] = float("nan")
+        elif column in out.columns:
+            _warn_vintage_once(
+                f"missing-{series_id}",
+                f"WARNING: ALFRED vintages have no {series_id} rows. "
+                f"{column} still uses revised FRED values.",
+            )
+    return out

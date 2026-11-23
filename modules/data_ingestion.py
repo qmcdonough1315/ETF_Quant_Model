@@ -1,9 +1,11 @@
 import io
+import json
 import os
 import zipfile
 from datetime import datetime
 from typing import Optional
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import pandas as pd
@@ -17,6 +19,9 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 FACTORS_CACHE_PATH = os.path.join(CACHE_DIR, "fama_french_factors.csv")
 MACRO_CACHE_PATH = os.path.join(CACHE_DIR, "macro_indicators.csv")
+MACRO_VINTAGES_CACHE_PATH = os.path.join(CACHE_DIR, "macro_vintages.csv")
+FRED_SERIES_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
+VINTAGE_COLUMNS = ["series_id", "date", "realtime_start", "realtime_end", "value"]
 
 KEN_FRENCH_FF5_ZIP = (
     "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/"
@@ -304,6 +309,290 @@ def fetch_macro_indicators(start_date: str = "1996-01-01") -> pd.DataFrame:
         raw.index = raw.index.to_period("M")
         print(f"  • Using local macro cache through {raw.index.max()} ({MACRO_CACHE_PATH})")
         return raw.dropna()
+
+
+def _empty_vintage_frame() -> pd.DataFrame:
+    return pd.DataFrame(columns=VINTAGE_COLUMNS)
+
+
+def _vintage_series_ids() -> list[str]:
+    series = getattr(config, "MACRO_VINTAGE_SERIES", ("CPIAUCSL", "M2SL", "INDPRO"))
+    return [str(sid).strip().upper() for sid in series]
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    if secret:
+        return str(text).replace(secret, "REDACTED")
+    return str(text)
+
+
+def _resolve_fred_api_key(api_key: str | None) -> str:
+    if api_key is None:
+        api_key = os.environ.get("FRED_API_KEY", "")
+    return str(api_key).strip()
+
+
+def _observation_start(start_date: str) -> pd.Timestamp:
+    """One month before start_date so the first percent-change has a base level."""
+    return (pd.Timestamp(start_date) - pd.DateOffset(months=1)).normalize()
+
+
+def _realtime_year_windows(start_date: str) -> list[tuple[str, str]]:
+    """
+    Calendar-year realtime windows.
+
+    A single request spanning every CPI/M2/INDPRO vintage can exceed FRED's
+    vintage-date cap. One year of releases stays under that cap.
+    """
+    first = _observation_start(start_date)
+    today = pd.Timestamp.today().normalize()
+    windows: list[tuple[str, str]] = []
+    for year in range(int(first.year), int(today.year) + 1):
+        win_start = pd.Timestamp(year=year, month=1, day=1)
+        win_end = pd.Timestamp(year=year, month=12, day=31)
+        if year == int(first.year):
+            win_start = max(win_start, first)
+        if year == int(today.year):
+            win_end = min(win_end, today)
+        if win_start <= win_end:
+            windows.append((win_start.strftime("%Y-%m-%d"), win_end.strftime("%Y-%m-%d")))
+    return windows
+
+
+def vintage_query_params(
+    observation_start: str,
+    realtime_start: str,
+    realtime_end: str,
+    offset: int = 0,
+) -> dict:
+    """FRED series/observations query. The API key is added by the caller, not here."""
+    return {
+        "observation_start": observation_start,
+        "realtime_start": realtime_start,
+        "realtime_end": realtime_end,
+        "output_type": 1,
+        "units": "lin",
+        "sort_order": "asc",
+        "limit": 100000,
+        "offset": int(offset),
+    }
+
+
+def _parse_vintage_observations(observations: list, series_id: str) -> pd.DataFrame:
+    """Rows from one FRED observations payload. Missing values ('.') are dropped."""
+    rows: list[dict] = []
+    for obs in observations:
+        value = pd.to_numeric(obs.get("value"), errors="coerce")
+        if pd.isna(value):
+            continue
+        realtime_end = str(obs.get("realtime_end") or "").strip()
+        rows.append(
+            {
+                "series_id": str(series_id).strip().upper(),
+                "date": obs.get("date"),
+                "realtime_start": obs.get("realtime_start"),
+                "realtime_end": realtime_end,
+                "value": float(value),
+            }
+        )
+    frame = pd.DataFrame(rows, columns=VINTAGE_COLUMNS)
+    if frame.empty:
+        return frame
+    return _normalize_vintage_frame(frame)
+
+
+def _normalize_vintage_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame is None or len(frame) == 0:
+        return _empty_vintage_frame()
+    out = frame.copy()
+    rename = {}
+    if "observation_date" in out.columns and "date" not in out.columns:
+        rename["observation_date"] = "date"
+    if "series" in out.columns and "series_id" not in out.columns:
+        rename["series"] = "series_id"
+    if rename:
+        out = out.rename(columns=rename)
+    for col in VINTAGE_COLUMNS:
+        if col not in out.columns:
+            out[col] = pd.NA
+    out = out[VINTAGE_COLUMNS]
+    out["series_id"] = out["series_id"].astype(str).str.strip().str.upper()
+    out["date"] = pd.to_datetime(out["date"], errors="coerce")
+    out["realtime_start"] = pd.to_datetime(out["realtime_start"], errors="coerce")
+    # FRED uses 9999-12-31 for the open-ended realtime_end. That is outside
+    # pandas' timestamp range, so keep it as text. Selection uses realtime_start.
+    realtime_end = out["realtime_end"].astype(str).str.strip()
+    out["realtime_end"] = realtime_end.replace({"NaT": "", "None": "", "nan": ""})
+    out["value"] = pd.to_numeric(out["value"], errors="coerce")
+    out = out.dropna(subset=["series_id", "date", "realtime_start", "value"])
+    out = out[out["series_id"].isin(_vintage_series_ids())]
+    out = out.drop_duplicates(
+        subset=["series_id", "date", "realtime_start", "value"],
+        keep="last",
+    )
+    return out.sort_values(["series_id", "date", "realtime_start"]).reset_index(drop=True)
+
+
+def _filter_vintage_start(frame: pd.DataFrame, start_date: str | None) -> pd.DataFrame:
+    if frame.empty or not start_date:
+        return frame
+    cutoff = _observation_start(start_date)
+    return frame.loc[frame["date"] >= cutoff].reset_index(drop=True)
+
+
+def load_macro_vintages(
+    cache_path: str | os.PathLike | None = None,
+    start_date: str | None = None,
+) -> pd.DataFrame:
+    """Read data/macro_vintages.csv. Missing file → empty frame (no network)."""
+    path = os.fspath(cache_path) if cache_path is not None else MACRO_VINTAGES_CACHE_PATH
+    if not os.path.exists(path):
+        return _empty_vintage_frame()
+    try:
+        raw = pd.read_csv(path)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: Could not read ALFRED vintage cache {path}: {exc}")
+        return _empty_vintage_frame()
+    return _filter_vintage_start(_normalize_vintage_frame(raw), start_date)
+
+
+def _save_macro_vintages(frame: pd.DataFrame, cache_path: str | os.PathLike) -> None:
+    path = os.fspath(cache_path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    out = frame.copy()
+    out["date"] = pd.to_datetime(out["date"]).dt.strftime("%Y-%m-%d")
+    out["realtime_start"] = pd.to_datetime(out["realtime_start"]).dt.strftime("%Y-%m-%d")
+    out["realtime_end"] = out["realtime_end"].astype(str)
+    out[VINTAGE_COLUMNS].to_csv(path, index=False)
+
+
+def _fred_http_error_detail(exc: HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", errors="replace")
+        payload = json.loads(body)
+        message = payload.get("error_message")
+        if message:
+            return str(message)
+    except Exception:  # noqa: BLE001
+        return "request failed"
+    return "request failed"
+
+
+def _fred_observations_page(series_id: str, api_key: str, params: dict) -> dict:
+    query = urlencode({"series_id": series_id, "api_key": api_key, "file_type": "json", **params})
+    url = f"{FRED_SERIES_OBSERVATIONS_URL}?{query}"
+    try:
+        raw = _http_get(url)
+    except HTTPError as exc:
+        detail = _redact_secret(_fred_http_error_detail(exc), api_key)
+        raise RuntimeError(f"{series_id} HTTP {getattr(exc, 'code', '')}: {detail}") from None
+    except Exception as exc:  # noqa: BLE001
+        text = _redact_secret(str(exc), api_key)
+        raise RuntimeError(f"{series_id}: {text}") from None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"{series_id}: invalid JSON ({exc})") from None
+    if payload.get("error_message"):
+        raise RuntimeError(f"{series_id}: {payload['error_message']}")
+    return payload
+
+
+def _download_series_vintages(series_id: str, api_key: str, start_date: str) -> pd.DataFrame:
+    obs_start = _observation_start(start_date).strftime("%Y-%m-%d")
+    frames: list[pd.DataFrame] = []
+    for realtime_start, realtime_end in _realtime_year_windows(start_date):
+        offset = 0
+        while True:
+            params = vintage_query_params(obs_start, realtime_start, realtime_end, offset=offset)
+            payload = _fred_observations_page(series_id, api_key, params)
+            frames.append(_parse_vintage_observations(payload.get("observations") or [], series_id))
+            observations = payload.get("observations") or []
+            count = int(payload.get("count") or 0)
+            offset += len(observations)
+            if not observations or offset >= count:
+                break
+    if not frames:
+        return _empty_vintage_frame()
+    return _normalize_vintage_frame(pd.concat(frames, ignore_index=True))
+
+
+def _download_macro_vintages(api_key: str, start_date: str) -> pd.DataFrame:
+    frames = []
+    for series_id in _vintage_series_ids():
+        print(f"  • ALFRED vintages {series_id} (realtime_start/realtime_end)...")
+        frames.append(_download_series_vintages(series_id, api_key, start_date))
+    if not frames:
+        return _empty_vintage_frame()
+    return _normalize_vintage_frame(pd.concat(frames, ignore_index=True))
+
+
+def _warn_vintage_fallback(path: str, reason: str, cached: pd.DataFrame) -> None:
+    if cached.empty:
+        print(
+            f"WARNING: {reason}. ALFRED vintage download was skipped and {path} "
+            "is missing or empty. Walk-forward backtests will use revised FRED "
+            "values for CPIAUCSL, M2SL, and INDPRO, so later revisions stay visible. "
+            "Set FRED_API_KEY to cache first-release and revised prints."
+        )
+        return
+    print(
+        f"WARNING: {reason}. Using cached ALFRED vintages at {path} "
+        f"({len(cached)} rows) instead of a fresh download."
+    )
+
+
+def fetch_macro_vintages(
+    start_date: str = "1996-01-01",
+    *,
+    cache_path: str | os.PathLike | None = None,
+    api_key: str | None = None,
+) -> pd.DataFrame:
+    """
+    Download ALFRED vintages for CPIAUCSL, M2SL, and INDPRO.
+
+    Calls the FRED series/observations API with realtime_start/realtime_end
+    (output_type=1) so each row is one published print, not today's revised
+    level. The first release is the print with the earliest realtime_start;
+    later rows are revisions. macro_asof keeps only prints whose realtime_start
+    is on or before the decision date.
+
+    The key is read from the environment variable FRED_API_KEY unless `api_key`
+    is passed. It is never written to the cache or included in error text.
+    Successful downloads replace data/macro_vintages.csv.
+
+    If the key is absent or the download fails, return the on-disk cache when
+    it exists; otherwise return an empty frame and print a warning.
+    """
+    path = os.fspath(cache_path) if cache_path is not None else MACRO_VINTAGES_CACHE_PATH
+    key = _resolve_fred_api_key(api_key)
+    if not key:
+        cached = load_macro_vintages(path, start_date=start_date)
+        _warn_vintage_fallback(path, "FRED_API_KEY is not set", cached)
+        return cached
+
+    print("📥 Fetching ALFRED vintages for CPIAUCSL, M2SL, INDPRO...")
+    try:
+        frame = _download_macro_vintages(key, start_date)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: ALFRED vintage download failed ({_redact_secret(exc, key)}).")
+        cached = load_macro_vintages(path, start_date=start_date)
+        _warn_vintage_fallback(path, "ALFRED vintage download failed", cached)
+        return cached
+
+    if frame.empty:
+        cached = load_macro_vintages(path, start_date=start_date)
+        _warn_vintage_fallback(path, "ALFRED returned no vintage observations", cached)
+        return cached
+
+    _save_macro_vintages(frame, path)
+    print(
+        f"  • Wrote ALFRED vintage cache → {path} ({len(frame)} prints, "
+        f"{frame['date'].min().date()} to {frame['date'].max().date()})"
+    )
+    return _filter_vintage_start(frame, start_date)
 
 
 def fetch_all_data(tickers, start_date="1996-01-01", use_cache=True):

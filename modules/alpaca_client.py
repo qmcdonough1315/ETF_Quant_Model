@@ -18,6 +18,8 @@ import urllib.request
 from typing import Any, Optional
 
 DEFAULT_PAPER_BASE = "https://paper-api.alpaca.markets"
+# Alpaca rejects client_order_id values longer than 48 characters.
+CLIENT_ORDER_ID_MAX = 48
 
 
 def _credentials() -> tuple[Optional[str], Optional[str], str]:
@@ -152,6 +154,9 @@ def place_equity_order(payload: dict[str, Any], *, confirm: bool = False) -> dic
 
     Buys: prefer notional market orders for fractional DCA (qty also OK).
     Sells (Wave B #6): qty market orders only (TLH/HIFO propose path).
+
+    An optional client_order_id on the payload is forwarded on the /orders
+    body. Alpaca caps that id at 48 characters.
     """
     if not confirm:
         raise RuntimeError("Set confirm=True to submit a paper equity order.")
@@ -186,6 +191,14 @@ def place_equity_order(payload: dict[str, Any], *, confirm: bool = False) -> dic
         body["notional"] = f"{notional:.2f}"
     else:
         body["qty"] = str(payload.get("qty"))
+    client_order_id = payload.get("client_order_id")
+    if client_order_id is not None and str(client_order_id).strip() != "":
+        client_order_id = str(client_order_id).strip()
+        if len(client_order_id) > CLIENT_ORDER_ID_MAX:
+            raise RuntimeError(
+                f"client_order_id must be at most {CLIENT_ORDER_ID_MAX} characters"
+            )
+        body["client_order_id"] = client_order_id
     data = alpaca_post("/orders", body)
     if not isinstance(data, dict):
         raise RuntimeError("Unexpected Alpaca order payload")

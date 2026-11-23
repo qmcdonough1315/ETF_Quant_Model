@@ -20,12 +20,19 @@ jobs:
         # thetadata>=1.0 requires Python >=3.12 (older releases are yanked).
         python-version: '3.12'
         cache: pip
-        cache-dependency-path: requirements.txt
+        cache-dependency-path: |
+          requirements.txt
+          requirements-dev.txt
 
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        pip install -r requirements.txt -r requirements-dev.txt
+
+    # A failing test must stop the job before the IV append or main.py
+    # writes to Supabase or steps the paper ledger.
+    - name: Run tests
+      run: PYTHONPATH=. python -m pytest tests/ -q
 
     # Required GitHub Actions secrets (names must match modules/alpaca_client.py):
     #   SUPABASE_URL, SUPABASE_KEY

@@ -439,6 +439,136 @@ def _evaluate_exits(
         if not still:
             _record_sale(ledger, lot, as_of, px, "ltcg_exit_no_allocation")
 
+    # Full-lot exits above are for "no longer allocated" and for TLH rotates.
+    # A name that stays in the book is only reduced to its target notional.
+    _rebalance_overweight(ledger, as_of, weights, opens)
+
+
+def _open_factor_lots(ledger: Ledger) -> List[Lot]:
+    return [lot for lot in ledger.lots if lot.status == "open" and lot.strategy == "factor"]
+
+
+def _marked_price(
+    ticker: str,
+    opens: pd.DataFrame,
+    as_of: pd.Timestamp,
+    cache: Dict[str, float],
+) -> Optional[float]:
+    if ticker in cache:
+        return cache[ticker]
+    px = _price_on_or_before(opens, ticker, as_of)
+    if px is not None:
+        cache[ticker] = px
+    return px
+
+
+def _rebalance_overweight(
+    ledger: Ledger,
+    as_of: pd.Timestamp,
+    weights: Dict[str, float],
+    opens: pd.DataFrame,
+) -> None:
+    """Trim names that remain allocated but sit above target notional.
+
+    Target notional is the model weight times the factor sleeve (open-lot
+    market value plus factor cash). Excess shares are sold least-gain /
+    highest-basis first through ``_record_partial_sale``, so the unsold slice
+    keeps its cost basis and open date. Lots inside ``MIN_HOLD_DAYS`` are not
+    sold. Trim proceeds buy underweight names up to their target, skipping
+    wash-sale restrictions; leftover proceeds stay in factor cash. Names with
+    no allocation are left to the full-lot exit paths.
+    """
+    norm_weights = {str(key).upper(): float(value) for key, value in weights.items()}
+    lots = _open_factor_lots(ledger)
+    if not lots:
+        return
+
+    prices: Dict[str, float] = {}
+    market_value: Dict[str, float] = {}
+    book = float(ledger.cash_factor)
+    for lot in lots:
+        ticker = lot.ticker.upper()
+        px = _marked_price(ticker, opens, as_of, prices)
+        value = lot.shares * (px if px is not None else lot.cost_per_share)
+        market_value[ticker] = market_value.get(ticker, 0.0) + value
+        book += value
+    if book <= 0:
+        return
+
+    as_of_day = as_of.normalize()
+    redeployable = 0.0
+    for ticker in sorted(market_value):
+        weight = norm_weights.get(ticker, 0.0)
+        if weight <= WEIGHT_EPS:
+            continue
+        px = prices.get(ticker)
+        if px is None:
+            continue
+        excess_dollars = market_value[ticker] - weight * book
+        if excess_dollars <= 1e-4:
+            continue
+        excess_shares = excess_dollars / px
+        trimmable: List[Lot] = []
+        for lot in lots:
+            if lot.ticker.upper() != ticker or lot.status != "open":
+                continue
+            age = (as_of_day - lot.opened_on.normalize()).days
+            if age < MIN_HOLD_DAYS:
+                continue
+            trimmable.append(lot)
+        price_map = {ticker: px, **{lot.ticker: px for lot in trimmable}}
+        for lot in _sort_lots_least_gain_first(trimmable, price_map):
+            if excess_shares <= 1e-8:
+                break
+            if lot.status != "open":
+                continue
+            sell = min(lot.shares, excess_shares)
+            proceeds = _record_partial_sale(
+                ledger, lot, sell, as_of, px, "hifo_trim_overweight"
+            )
+            if proceeds <= 0:
+                break
+            market_value[ticker] -= proceeds
+            excess_shares -= proceeds / px
+            redeployable += proceeds
+            ledger.cash_factor += proceeds
+
+    if redeployable <= 1e-4:
+        return
+
+    gaps: List[Tuple[float, str]] = []
+    for ticker, weight in norm_weights.items():
+        if weight <= WEIGHT_EPS:
+            continue
+        if _is_wash_restricted(ledger, ticker, as_of):
+            continue
+        px = _marked_price(ticker, opens, as_of, prices)
+        if px is None:
+            continue
+        gap = weight * book - market_value.get(ticker, 0.0)
+        if gap > 1e-4:
+            gaps.append((gap, ticker))
+    gaps.sort(key=lambda item: (-item[0], item[1]))
+
+    for gap, ticker in gaps:
+        if redeployable <= 1e-4:
+            break
+        px = prices[ticker]
+        dollars = min(gap, redeployable)
+        _buy(
+            ledger,
+            "factor",
+            ticker,
+            dollars,
+            as_of,
+            as_of,
+            px,
+            "rebalance_to_target",
+        )
+        redeployable -= dollars
+        ledger.cash_factor -= dollars
+        market_value[ticker] = market_value.get(ticker, 0.0) + dollars
+
 
 def _deploy(
     ledger: Ledger,
@@ -522,6 +652,34 @@ def _summary(ledger: Ledger, as_of: pd.Timestamp, opens: pd.DataFrame, run_count
     }
 
 
+def _normalize_day(value) -> pd.Timestamp:
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts.normalize()
+
+
+def _strategy_inception_day() -> pd.Timestamp:
+    raw = getattr(config, "STRATEGY_INCEPTION_DATE", "2026-09-20")
+    return _normalize_day(raw)
+
+
+def _is_before_strategy_inception(run_date) -> bool:
+    return _normalize_day(run_date) < _strategy_inception_day()
+
+
+def _before_inception_summary(run_date) -> dict:
+    day = _normalize_day(run_date).strftime("%Y-%m-%d")
+    inception = _strategy_inception_day().strftime("%Y-%m-%d")
+    print(f"paper portfolio skipped: {day} is before strategy inception {inception}")
+    return {
+        "skipped": True,
+        "reason": "before_inception",
+        "run_date": day,
+        "strategy_inception_date": inception,
+    }
+
+
 def process_week(
     run_date: str,
     target_weights: Dict[str, float],
@@ -530,7 +688,13 @@ def process_week(
     *,
     run_count: int = 1,
 ) -> Tuple[Ledger, dict]:
-    """Advance the ledger through one model run / fill cycle."""
+    """Advance the ledger through one model run / fill cycle.
+
+    A ``run_date`` before ``STRATEGY_INCEPTION_DATE`` does not deploy, open
+    lots, or propose sells. The passed ledger is returned unchanged.
+    """
+    if _is_before_strategy_inception(run_date):
+        return (ledger if ledger is not None else Ledger()), _before_inception_summary(run_date)
     ledger = ledger or Ledger()
     # Clear per-week trade tape so callers can propose broker sells for this cycle only.
     ledger.trades = []
@@ -630,6 +794,8 @@ def run_paper_portfolio_step(
 ) -> dict:
     """Convenience entrypoint for main.py with optional Supabase continuity."""
     run_date = run_date or datetime.now().strftime("%Y-%m-%d")
+    if _is_before_strategy_inception(run_date):
+        return _before_inception_summary(run_date)
     if portfolio_df is None or portfolio_df.empty:
         return {}
     weights = {
@@ -650,6 +816,8 @@ def run_paper_portfolio_step(
     ledger, summary = process_week(
         run_date, weights, ledger, betas=betas, run_count=run_count
     )
+    if summary.get("skipped"):
+        return summary
     summary["open_factor_lots"] = sum(
         1 for l in ledger.lots if l.status == "open" and l.strategy == "factor"
     )

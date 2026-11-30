@@ -232,7 +232,7 @@ A `tune=False` run freezes the research knobs. It loads `data/research_card/lock
 The out-of-sample headline is the `HOLD_OUT` report card. `FULL` is the pre-lock development span, not the number to quote after the knobs are locked.
 
 - Ending wealth vs start capital / total return
-- Annualized volatility & Sharpe of period returns (rf ~3%)
+- Annualized volatility & Sharpe of period returns. Sharpe subtracts the average Ken French RF in each holding window; `RESEARCH_RISK_FREE_RATE` (3%) is only the fallback when a window has no RF print. `summary.json` records `risk_free_source`.
 - Max drawdown, hit rate vs headline peer
 - Combined 50/50 book when the period pack is run
 

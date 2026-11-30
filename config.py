@@ -486,9 +486,11 @@ TARGET_FACTORS = ["Mkt_RF", "SMB", "HML", "RMW", "CMA", "WML"]
 
 # Research switch for bond and credit ETFs. Leave False until the HOLD_OUT
 # comparison in data/research_card/fixed_income_factors_holdout/summary.json
-# is reviewed. When True, names in FIXED_INCOME_CATEGORY are regressed on
-# BOND_FACTORS once TERM and DEF have KALMAN_SEED_MONTHS of overlap; otherwise
-# they stay on TARGET_FACTORS. Alternatives stay on TARGET_FACTORS either way.
+# is reviewed. The checked-in summary is non-compliant until it is regenerated
+# with ALFRED vintages and complete survivorship. When True, names in
+# FIXED_INCOME_CATEGORY are regressed on BOND_FACTORS once TERM and DEF have
+# KALMAN_SEED_MONTHS of overlap; otherwise they stay on TARGET_FACTORS.
+# Alternatives stay on TARGET_FACTORS either way.
 FIXED_INCOME_FACTORS = False
 FIXED_INCOME_CATEGORY = "Fixed Income & Credit"
 BOND_FACTORS = ["Mkt_RF", "TERM", "DEF"]

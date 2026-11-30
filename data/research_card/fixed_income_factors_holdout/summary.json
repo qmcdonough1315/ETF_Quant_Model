@@ -2,6 +2,9 @@
   "period_id": "HOLD_OUT",
   "default_fixed_income_factors": false,
   "note": "Research comparison only. FIXED_INCOME_FACTORS stays False until this HOLD_OUT pair is reviewed. Alternatives stay on the six equity factors in both runs. Fixed-income names use [Mkt_RF, TERM, DEF] only when TERM and DEF cover the Kalman seed; otherwise they stay on the six equity factors.",
+  "compliant": false,
+  "noncompliant_reasons": ["revised_macro_fallback", "survivorship_incomplete"],
+  "compliance_note": "This pair was run with --allow-revised-macro, so CPIAUCSL / M2SL / INDPRO may include revisions published after the decision date, and survivorship_complete is false. It must not be used to turn FIXED_INCOME_FACTORS on or as a headline HOLD_OUT result.",
   "allow_revised_macro": true,
   "fred_verification": {
     "checked_on": "2026-11-30",

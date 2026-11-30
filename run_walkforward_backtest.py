@@ -17,13 +17,18 @@ HOLD_OUT and FULL also exit when ALFRED vintages are unavailable. CPIAUCSL,
 M2SL, and INDPRO are not filled from revised FRED unless --allow-revised-macro
 is passed. summary.json records macro_vintage_source as alfred_live,
 alfred_cache, or revised_fallback.
+
+Factor tilts: scoring multiplies each forecast by config.FACTOR_TILTS.
+--no-tilts sets every tilt to 1.0 for that run only and does not edit the
+dict in config.py. summary.json records the factor_tilts mapping used.
 """
 
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import pandas as pd
 
@@ -102,6 +107,37 @@ def resolve_period(
 _PERIODS_REQUIRING_ALFRED = frozenset({"HOLD_OUT", "FULL"})
 
 
+def resolve_factor_tilts(*, no_tilts: bool = False) -> dict[str, float]:
+    """Return the factor tilts this run will apply.
+
+    The default path reads ``config.FACTOR_TILTS`` at call time. ``no_tilts``
+    forces every entry to 1.0 and does not write that mapping back into config.
+    """
+    live = {str(key): float(value) for key, value in config.FACTOR_TILTS.items()}
+    if no_tilts:
+        return {key: 1.0 for key in live}
+    return live
+
+
+@contextmanager
+def _apply_run_factor_tilts(tilts: dict[str, float], *, no_tilts: bool) -> Iterator[None]:
+    """Point scoring at ``tilts`` when ``--no-tilts`` is set.
+
+    The default path leaves ``config.FACTOR_TILTS`` in place, so
+    ``score_and_rank_funds`` reads that dict. The original object is restored
+    before this generator returns, including when scoring raises.
+    """
+    if not no_tilts:
+        yield
+        return
+    saved = config.FACTOR_TILTS
+    config.FACTOR_TILTS = tilts
+    try:
+        yield
+    finally:
+        config.FACTOR_TILTS = saved
+
+
 def _require_alfred_vintages(
     period_id: str,
     source: str,
@@ -139,6 +175,7 @@ def run_walkforward_backtest(
     artifact_dir: Optional[str | Path] = None,
     fail_on_error: Optional[bool] = None,
     allow_revised_macro: bool = False,
+    no_tilts: bool = False,
 ) -> pd.DataFrame:
     if initial_capital is None:
         initial_capital = float(config.RESEARCH_ETF_CAPITAL_USD)
@@ -153,6 +190,7 @@ def run_walkforward_backtest(
     if fail_on_error is None:
         # Report-card windows must not publish a Sharpe flattered by failed fits.
         fail_on_error = str(period_id).upper() in {"HOLD_OUT", "FULL"}
+    factor_tilts = resolve_factor_tilts(no_tilts=no_tilts)
 
     periods_per_year = periods_per_year_from_step(rebalance_step_months)
     horizon_label = f"{rebalance_step_months}M"
@@ -177,6 +215,14 @@ def run_walkforward_backtest(
     print("=" * 70)
     print(f"WALK-FORWARD BACKTEST [{period_id}] ({start_date} → {end_date or 'latest'})")
     print(f"Holding / rebalance step: {rebalance_step_months} months | mode: {mode}")
+    if no_tilts:
+        print(
+            "Factor tilts: every factor 1.0 for this run (--no-tilts). "
+            "config.py defaults unchanged."
+        )
+    else:
+        tilt_bits = ", ".join(f"{name}={value:g}" for name, value in factor_tilts.items())
+        print(f"Factor tilts: {tilt_bits}")
     print(f"Equity cost: {cost_bps_one_way:.1f} bps one-way on traded notional")
     print(f"ETF sleeve capital: ${initial_capital:,.2f}")
     if abs(float(cost_bps_one_way)) < 1e-12:
@@ -281,12 +327,13 @@ def run_walkforward_backtest(
                     snap["rebalance_date"] = current_date.strftime("%Y-%m")
                     kalman_runs.append(snap)
                 forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
-                top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
-                    beta_profiles,
-                    forecast_report,
-                    prices=hist_candidates,
-                    max_holdings=max_holdings,
-                )
+                with _apply_run_factor_tilts(factor_tilts, no_tilts=no_tilts):
+                    top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
+                        beta_profiles,
+                        forecast_report,
+                        prices=hist_candidates,
+                        max_holdings=max_holdings,
+                    )
                 selected_tickers = (
                     top_picks_df["Ticker"].tolist() if not top_picks_df.empty else []
                 )
@@ -546,6 +593,8 @@ def run_walkforward_backtest(
     results_df.attrs["survivorship_complete"] = bool(survivorship_ok)
     results_df.attrs["kalman"] = kalman_summary
     results_df.attrs["macro_vintage_source"] = vintage_source
+    results_df.attrs["factor_tilts"] = factor_tilts
+    results_df.attrs["no_tilts"] = bool(no_tilts)
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
@@ -581,6 +630,8 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         ),
         "kalman": results_df.attrs.get("kalman"),
         "macro_vintage_source": results_df.attrs.get("macro_vintage_source"),
+        "factor_tilts": results_df.attrs.get("factor_tilts"),
+        "no_tilts": bool(results_df.attrs.get("no_tilts", False)),
         "fixed_income_factors": bool(getattr(config, "FIXED_INCOME_FACTORS", False)),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
@@ -660,6 +711,14 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--no-tilts",
+        action="store_true",
+        help=(
+            "Set every FACTOR_TILTS entry to 1.0 for this run only. "
+            "Does not edit config.py. summary.json records factor_tilts."
+        ),
+    )
+    parser.add_argument(
         "--allow-revised-macro",
         action="store_true",
         help=(
@@ -703,6 +762,7 @@ def main() -> None:
         artifact_dir=args.artifact_dir,
         fail_on_error=args.fail_on_error,
         allow_revised_macro=bool(args.allow_revised_macro),
+        no_tilts=bool(args.no_tilts),
     )
 
 

@@ -17,7 +17,9 @@ When the key is missing, the job warns and keeps r=0 and q=0.
 one upfront estimate, and ``--budget`` applied across every day. Days already
 present in ``--skip-existing`` with a non-null atm_iv are not requested.
 The gaps file may be ``ticker,day,reason`` or ``symbol,date``. Fetch order is
-the file order. Results still merge on (as_of_date, ticker) unless
+the file order, and each day is attempted once. A reason of no trades, no
+strikes near spot, spot missing, or no ATM IV row is not requested again.
+API errors are. Results still merge on (as_of_date, ticker) unless
 ``--overwrite``.
 
 Example:
@@ -111,8 +113,10 @@ def main() -> None:
         type=Path,
         default=None,
         help=(
-            "CSV of ticker/day pairs to fetch in this process, in file order. "
-            "Accepts ticker,day[,reason] or symbol,date. --start/--end do not "
+            "CSV of ticker/day pairs to fetch once each, in file order. "
+            "Accepts ticker,day[,reason] or symbol,date. Rows already marked "
+            "no trades, no strikes near spot, spot missing, or no ATM IV row "
+            "are not requested. API errors are retried. --start/--end do not "
             "choose the days, and --backwards does not reverse the file. "
             "One client, one upfront estimate, --budget across the whole run."
         ),
@@ -138,11 +142,14 @@ def main() -> None:
         end = latest_weekday() if args.backwards else DEFAULT_END
 
     if args.cost_only and args.days_from_gaps is not None:
-        pairs, dropped = resolve_explicit_pairs(args.days_from_gaps, args.skip_existing)
+        pairs, skipped_filled, skipped_permanent = resolve_explicit_pairs(
+            args.days_from_gaps, args.skip_existing
+        )
         est = estimate_explicit_eod_usd(len(pairs))
         print(
             f"[databento-iv] {len(pairs)} ticker-days "
-            f"({dropped} already had atm_iv); "
+            f"({skipped_filled} already had atm_iv, "
+            f"{skipped_permanent} permanent gaps not retried); "
             f"upfront EOD estimate ${est:.2f} (budget ${float(args.budget):.2f})"
         )
         return

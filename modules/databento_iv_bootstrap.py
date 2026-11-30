@@ -64,6 +64,17 @@ REASON_NO_TRADES = "no trades"
 REASON_NO_STRIKES = "no strikes near spot"
 REASON_SPOT_MISSING = "spot missing"
 REASON_API_ERROR = "API error"
+# Historical EOD will not grow a spot close or an ATM quote. A later gaps run
+# must not buy these again. API errors stay retryable. "no ATM IV row" is the
+# reason the backwards writer already stores for an empty chain.
+PERMANENT_GAP_REASONS = frozenset(
+    {
+        REASON_NO_TRADES,
+        REASON_NO_STRIKES,
+        REASON_SPOT_MISSING,
+        "no ATM IV row",
+    }
+)
 
 # Approximate pay-as-you-go $/GB (OPRA). Used only for offline heuristics.
 SCHEMA_USD_PER_GB = {
@@ -985,13 +996,18 @@ def _atm_iv_filled(value: Any) -> bool:
     return number == number and number not in (float("inf"), float("-inf"))
 
 
-def read_gap_requests(path: Path) -> list[tuple[str, date]]:
-    """Ticker-days to fetch, in file order, duplicates removed.
+def gap_reason_is_permanent(reason: str) -> bool:
+    """True when another download of this day cannot produce an ATM IV."""
+    return str(reason).strip() in PERMANENT_GAP_REASONS
+
+
+def read_gap_rows(path: Path) -> list[tuple[str, date, str]]:
+    """``(ticker, day, reason)`` in file order, duplicates removed.
 
     Accepts the gaps sidecar (``ticker,day,reason``) and a ``symbol,date``
     file. When both pairs of columns are present, a row uses ``ticker`` and
     ``day`` when those cells are filled, and falls back to ``symbol`` and
-    ``date`` otherwise.
+    ``date`` otherwise. The reason is empty when the file has no reason column.
     """
     path = Path(path)
     if not path.exists():
@@ -1016,7 +1032,7 @@ def read_gap_requests(path: Path) -> list[tuple[str, date]]:
             return ""
         return row[cols[name]]
 
-    out: list[tuple[str, date]] = []
+    out: list[tuple[str, date, str]] = []
     seen: set[tuple[str, str]] = set()
     for _, row in frame.iterrows():
         ticker = _parse_ticker(_raw(row, "ticker")) if has_ticker_day else None
@@ -1032,10 +1048,15 @@ def read_gap_requests(path: Path) -> list[tuple[str, date]]:
         if key in seen:
             continue
         seen.add(key)
-        out.append((ticker, day))
+        out.append((ticker, day, _raw(row, "reason").strip()))
     if not out and len(frame.index) > 0:
         raise SystemExit(f"{path} has no ticker/day rows")
     return out
+
+
+def read_gap_requests(path: Path) -> list[tuple[str, date]]:
+    """Ticker-days in ``path``, in file order, including permanent gaps."""
+    return [(ticker, day) for ticker, day, _reason in read_gap_rows(path)]
 
 
 def filled_atm_keys(path: Path) -> set[tuple[str, str]]:
@@ -1066,14 +1087,32 @@ def filled_atm_keys(path: Path) -> set[tuple[str, str]]:
 def resolve_explicit_pairs(
     days_from_gaps: Path,
     skip_existing: Optional[Path] = None,
-) -> tuple[list[tuple[str, date]], int]:
-    """Pairs to fetch, and how many filled keys ``skip_existing`` removed."""
-    pairs = read_gap_requests(days_from_gaps)
-    if skip_existing is None:
-        return pairs, 0
-    filled = filled_atm_keys(skip_existing)
-    kept = [(ticker, day) for ticker, day in pairs if (ticker, day.isoformat()) not in filled]
-    return kept, len(pairs) - len(kept)
+) -> tuple[list[tuple[str, date]], int, int]:
+    """Pairs to fetch, filled skips, and permanent gaps left unbought.
+
+    A row whose reason is ``no trades``, ``no strikes near spot``,
+    ``spot missing``, or ``no ATM IV row`` is not requested. An API error, a
+    blank reason, or any other reason is still fetched. ``skip_existing`` then
+    drops pairs that already have a non-null ``atm_iv``.
+    """
+    pairs: list[tuple[str, date]] = []
+    skipped_permanent = 0
+    for ticker, day, reason in read_gap_rows(days_from_gaps):
+        if gap_reason_is_permanent(reason):
+            skipped_permanent += 1
+            continue
+        pairs.append((ticker, day))
+    skipped_filled = 0
+    if skip_existing is not None:
+        filled = filled_atm_keys(skip_existing)
+        kept: list[tuple[str, date]] = []
+        for ticker, day in pairs:
+            if (ticker, day.isoformat()) in filled:
+                skipped_filled += 1
+                continue
+            kept.append((ticker, day))
+        pairs = kept
+    return pairs, skipped_filled, skipped_permanent
 
 
 def estimate_explicit_eod_usd(n_pairs: int) -> float:
@@ -1465,20 +1504,24 @@ def run_bootstrap(
     """Download EOD ATM IV under one budget.
 
     ``days_from_gaps`` fetches those ticker-days in this process, in file
-    order, with one Databento client and one upfront estimate. ``skip_existing``
-    drops any ``(ticker, as_of_date)`` that already has a non-null ``atm_iv``
-    before that estimate and before any get_cost. Results merge into the
-    artifact on ``(as_of_date, ticker)`` unless ``overwrite`` is set.
+    order, with one Databento client and one upfront estimate. Each day is
+    attempted once. ``skip_existing`` drops any ``(ticker, as_of_date)`` that
+    already has a non-null ``atm_iv`` before that estimate and before any
+    get_cost. Permanent gap reasons are not bought again. Results merge into
+    the artifact on ``(as_of_date, ticker)`` unless ``overwrite`` is set.
     """
     tickers_t = [str(t).upper() for t in tickers]
     out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
     budget = [float(budget_usd)]
 
     if days_from_gaps is not None:
-        pairs, dropped = resolve_explicit_pairs(days_from_gaps, skip_existing)
+        pairs, skipped_filled, skipped_permanent = resolve_explicit_pairs(
+            days_from_gaps, skip_existing
+        )
         print(
             f"[databento-iv] {len(pairs)} ticker-days to fetch "
-            f"({dropped} skipped with atm_iv already set)"
+            f"({skipped_filled} skipped with atm_iv already set, "
+            f"{skipped_permanent} permanent gaps not retried)"
         )
         if not pairs:
             print("[databento-iv] no ticker-days left to fetch")

@@ -782,9 +782,9 @@ def test_skip_existing_does_not_request_filled_days(tmp_path, monkeypatch):
     gaps = tmp_path / "gaps.csv"
     gaps.write_text(
         "ticker,day,reason\n"
-        "SPY,2024-01-02,no trades\n"
-        "SPY,2024-01-03,no trades\n"
-        "QQQ,2024-01-03,no trades\n"
+        "SPY,2024-01-02,missing\n"
+        "SPY,2024-01-03,missing\n"
+        "QQQ,2024-01-03,missing\n"
         "SPY,2024-01-03,duplicate\n"
     )
     requested: list[tuple[str, date]] = []
@@ -829,6 +829,59 @@ def test_skip_existing_does_not_request_filled_days(tmp_path, monkeypatch):
     assert rows[("2024-01-03", "SPY")].source == SOURCE
     assert rows[("2024-01-03", "QQQ")].source == SOURCE
     assert not (tmp_path / "atm_iv.gaps.csv").exists()
+
+
+def test_permanent_gap_reasons_are_not_requested_again(tmp_path, monkeypatch):
+    """Empty-chain and holiday rows stay unbought. An API error is retried once."""
+    _forbid_real_client(monkeypatch)
+    requested: list[tuple[str, date]] = []
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        requested.append((ticker, day))
+        return _atm_row(ticker, day, spot, iv=0.25)
+
+    client = FakeHistorical(
+        lambda _kwargs: 0.1,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("atm is patched")),
+    )
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    _patch_spots(
+        monkeypatch,
+        {
+            "SPY": {date(2024, 1, 2): 100.0, date(2024, 1, 3): 100.0},
+            "QQQ": {date(2024, 1, 3): 200.0},
+            "IWM": {date(2024, 1, 4): 50.0},
+            "XLK": {date(2024, 1, 5): 80.0},
+            "XLF": {date(2024, 1, 8): 40.0},
+        },
+    )
+    gaps = tmp_path / "gaps.csv"
+    gaps.write_text(
+        "ticker,day,reason\n"
+        "SPY,2024-01-02,no trades\n"
+        "SPY,2024-01-03,no strikes near spot\n"
+        "QQQ,2024-01-03,spot missing\n"
+        "IWM,2024-01-04,no ATM IV row\n"
+        "XLK,2024-01-05,API error: timeout\n"
+        "XLF,2024-01-08,\n"
+    )
+    artifact = tmp_path / "book.csv"
+    run_bootstrap(
+        ["SPY"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=5.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+        client=client,
+        sleep=lambda _delay: None,
+    )
+    assert requested == [("XLK", date(2024, 1, 5)), ("XLF", date(2024, 1, 8))]
+    assert [call["start"].date() for call in client.cost_calls] == [
+        date(2024, 1, 5),
+        date(2024, 1, 8),
+    ]
+    assert client.range_calls == []
 
 
 def test_explicit_days_budget_stops_the_run(tmp_path, monkeypatch):

@@ -31,6 +31,7 @@ PYTHONPATH=. python3 run_options_sleeve_backtest.py --period HOLD_OUT --from-sup
 
 - Default compounding uses production **`Target_Weight`** (Σ wᵢ rᵢ), not equal-weight mean.
 - **`HOLD_OUT` is report-only** after lock — do not tune model knobs on it.
+- **`HOLD_OUT` and `FULL` require ALFRED vintages.** If `fetch_macro_vintages` has no live download and no `data/macro_vintages.csv`, those periods exit 1 (`macro_vintage_source=revised_fallback`) instead of filling CPI, M2, and industrial production from revised FRED. `--allow-revised-macro` runs that fallback on purpose and records it in `summary.json`.
 - **No tuned window overlaps `HOLD_OUT`.** Every `tune=True` period ends before `HOLD_OUT` starts (2024-07-31). `FULL` and `THEME_3_6` end **2024-06-30**. `assert_tune_periods_precede_hold_out()` runs when `config.py` is imported.
 - If universe coverage is thin before ~2019, skip or annotate `VOL_18`; prefer `FULL` start when ≥80% of traded names have returns.
 - Headline research-card equity cost: **5 bps** one-way (`RESEARCH_EQUITY_COST_BPS_ONE_WAY`). Sensitivity ladder remains **0 / 5 / 10** via `--cost-sensitivity`.

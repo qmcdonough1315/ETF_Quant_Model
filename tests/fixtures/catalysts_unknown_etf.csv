@@ -1,0 +1,2 @@
+catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path
+bad,1,statutory_regulatory,Unknown sleeve,2026-12-01,2026-11-01,active,,0,,NOT_AN_ETF,MU,tests/fixtures/catalysts_unknown_etf.csv

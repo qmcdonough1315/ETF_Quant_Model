@@ -93,3 +93,10 @@ jobs:
         ALPACA_API_BASE_URL: ${{ secrets.ALPACA_API_BASE_URL }}
       run: |
         python main.py
+
+    - name: Check Supabase freshness
+      env:
+        SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      run: |
+        PYTHONPATH=. python3 scripts/check_supabase.py --freshness

@@ -1,22 +1,35 @@
 #!/usr/bin/env python3
-"""Read-only connectivity check for the factor_predictions table.
+"""Read-only checks against Supabase.
 
-Reads SUPABASE_URL and SUPABASE_KEY from the environment and selects a
-single row. Does not insert, update, or delete.
+Default mode selects a single factor_predictions row (connectivity).
+
+--freshness checks, without writing:
+  iv        option_iv_history max(as_of_date) for SPY, QQQ, and IWM is within
+            5 weekdays of last_settled_eod_date()
+  factors   factor_predictions has a row for today's execution_date
+  all       both (default)
+
+Prints dates and counts only. Never prints keys or URLs.
 
 Usage:
   PYTHONPATH=. python3 scripts/check_supabase.py
+  PYTHONPATH=. python3 scripts/check_supabase.py --freshness
+  PYTHONPATH=. python3 scripts/check_supabase.py --freshness --checks iv
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
+from datetime import date, datetime, timedelta
 
 # Operational script: pytest must not collect it as a test module.
 __test__ = False
 
 _REQUIRED_ENV = ("SUPABASE_URL", "SUPABASE_KEY")
+IV_TICKERS = ("SPY", "QQQ", "IWM")
+MAX_IV_WEEKDAYS = 5
 
 
 def _require_supabase_env() -> tuple[str, str]:
@@ -33,15 +46,179 @@ def _require_supabase_env() -> tuple[str, str]:
     return os.environ["SUPABASE_URL"].strip(), os.environ["SUPABASE_KEY"].strip()
 
 
-def main() -> int:
+def _client_from_env():
     url, key = _require_supabase_env()
     from supabase import create_client
 
-    client = create_client(url, key)
-    response = client.table("factor_predictions").select("*").limit(1).execute()
+    return create_client(url, key)
+
+
+def weekday_gap(left: date, right: date) -> int:
+    """Weekday steps from the earlier date through the later date.
+
+    Same day is 0. Saturday → Monday is 1. Weekends are not counted.
+    Exchange holidays are not a separate calendar.
+    """
+    if left > right:
+        left, right = right, left
+    gap = 0
+    cursor = left
+    while cursor < right:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            gap += 1
+    return gap
+
+
+def current_run_date() -> date:
+    """Local date the factor exporter stamps on execution_date."""
+    return datetime.now().date()
+
+
+def _coerce_date(value) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    return date.fromisoformat(text[:10])
+
+
+def _read_failed(exc: BaseException) -> int:
+    from modules.log_redaction import redact_secrets
+
+    print(f"Supabase read failed: {redact_secrets(exc)}")
+    return 1
+
+
+def iv_snapshot(client, ticker: str) -> tuple[date | None, int]:
+    """Latest as_of_date and row count for one underlying. Select only."""
+    response = (
+        client.table("option_iv_history")
+        .select("as_of_date", count="exact")
+        .eq("ticker", ticker)
+        .order("as_of_date", desc=True)
+        .limit(1)
+        .execute()
+    )
+    rows = list(response.data or [])
+    count = response.count
+    if count is None:
+        count = len(rows)
+    max_as_of = _coerce_date(rows[0].get("as_of_date")) if rows else None
+    return max_as_of, int(count)
+
+
+def factor_row_count(client, run_date: date) -> int:
+    """Count factor_predictions rows for one execution_date. Select only."""
+    response = (
+        client.table("factor_predictions")
+        .select("execution_date", count="exact")
+        .eq("execution_date", run_date.isoformat())
+        .limit(1)
+        .execute()
+    )
+    if response.count is not None:
+        return int(response.count)
+    return len(list(response.data or []))
+
+
+def run_freshness(
+    client,
+    *,
+    check_iv: bool = True,
+    check_factors: bool = True,
+    run_date: date | None = None,
+    settled: date | None = None,
+    max_weekdays: int = MAX_IV_WEEKDAYS,
+) -> int:
+    """Print dates and counts. Return 0 when every requested check passes."""
+    from modules.thetadata_iv_bootstrap import last_settled_eod_date
+
+    if run_date is None:
+        run_date = current_run_date()
+    if settled is None:
+        settled = last_settled_eod_date()
+
+    failed = False
+    try:
+        if check_iv:
+            for ticker in IV_TICKERS:
+                max_as_of, count = iv_snapshot(client, ticker)
+                if max_as_of is None:
+                    gap_text = "none"
+                    fresh = False
+                    shown = "none"
+                else:
+                    gap = weekday_gap(max_as_of, settled)
+                    gap_text = str(gap)
+                    fresh = gap <= max_weekdays
+                    shown = max_as_of.isoformat()
+                print(
+                    "option_iv_history "
+                    f"ticker={ticker} rows={count} max_as_of_date={shown} "
+                    f"settled={settled.isoformat()} weekday_gap={gap_text}"
+                )
+                if not fresh:
+                    failed = True
+                    print(f"::error::option_iv_history freshness check failed for {ticker}")
+        if check_factors:
+            rows = factor_row_count(client, run_date)
+            print(
+                "factor_predictions "
+                f"execution_date={run_date.isoformat()} rows={rows}"
+            )
+            if rows < 1:
+                failed = True
+                print(
+                    "::error::factor_predictions has no row for "
+                    f"execution_date {run_date.isoformat()}"
+                )
+    except Exception as exc:  # noqa: BLE001
+        return _read_failed(exc)
+    return 1 if failed else 0
+
+
+def _connectivity(client) -> int:
+    try:
+        response = client.table("factor_predictions").select("*").limit(1).execute()
+    except Exception as exc:  # noqa: BLE001
+        return _read_failed(exc)
     rows = list(response.data or [])
     print(f"factor_predictions read ok; rows returned: {len(rows)}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--freshness",
+        action="store_true",
+        help="Read-only freshness check (dates and counts only).",
+    )
+    parser.add_argument(
+        "--checks",
+        choices=("all", "iv", "factors"),
+        default="all",
+        help="With --freshness, which tables to check (default: all).",
+    )
+    args = parser.parse_args(argv)
+    _require_supabase_env()
+    try:
+        client = _client_from_env()
+    except Exception as exc:  # noqa: BLE001
+        return _read_failed(exc)
+    if args.freshness:
+        return run_freshness(
+            client,
+            check_iv=args.checks in ("all", "iv"),
+            check_factors=args.checks in ("all", "factors"),
+        )
+    return _connectivity(client)
 
 
 if __name__ == "__main__":

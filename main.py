@@ -21,6 +21,7 @@ from modules.realism_diagnostics import (
     realism_metric_records,
     run_realism_diagnostics,
 )
+from modules.log_redaction import redact_secrets
 from modules.supabase_exporter import export_to_supabase
 
 try:
@@ -162,32 +163,44 @@ def main():
     extra_records = realism_metric_records(realism, today)
     if stale_records:
         extra_records = [*extra_records, *stale_records]
-    export_to_supabase(
-        forecast_report=forecast_report,
-        portfolio_df=top_picks,
-        portfolio_return=port_exp_return,
-        portfolio_vol=port_vol,
-        portfolio_sharpe=port_sharpe,
-        options_composites=options_composites,
-        extra_records=extra_records,
-    )
+    # A paper-portfolio failure must not block this export. Both failures are
+    # remembered and turn the process red only after the export has been attempted.
+    export_error = None
+    try:
+        export_to_supabase(
+            forecast_report=forecast_report,
+            portfolio_df=top_picks,
+            portfolio_return=port_exp_return,
+            portfolio_vol=port_vol,
+            portfolio_sharpe=port_sharpe,
+            options_composites=options_composites,
+            extra_records=extra_records,
+        )
+    except Exception as exc:  # noqa: BLE001
+        export_error = exc
+        print(f"  • Factor export failed: {redact_secrets(exc)}")
     # Options composites are published for the desk. Propose/place stays HITL —
     # see DESK_RUNBOOK.md (no auto mleg from main.py).
 
     # 5. Paper DCA + tax-aware ledger (load/save lots; propose TLH sells).
     #    A price-feed failure must not fail the weekly factor export above.
+    paper_error = None
     if run_paper_portfolio_step is not None and not top_picks.empty:
         print("--- PAPER PORTFOLIO STEP ---")
         try:
             summary = run_paper_portfolio_step(top_picks, beta_profiles=beta_profiles)
         except Exception as exc:
-            print(f"  • Paper portfolio step failed: {exc}")
+            print(f"  • Paper portfolio step failed: {redact_secrets(exc)}")
             summary = None
+            paper_error = exc
         if summary:
             print(f"  • Strategy value : ${summary.get('strategy_value', 0):,.2f}")
             print(f"  • VOO value      : ${summary.get('voo_value', 0):,.2f}")
             print(f"  • Net taxable    : ${summary.get('net_taxable', 0):,.2f}")
             print(f"  • Run count      : {summary.get('run_count', 0)}")
+
+    if export_error is not None or paper_error is not None:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

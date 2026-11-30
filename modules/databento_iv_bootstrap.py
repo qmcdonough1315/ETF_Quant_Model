@@ -34,7 +34,7 @@ from modules.thetadata_iv_bootstrap import (
     AtmIvRow,
     pick_atm_iv_for_day,
     rows_to_frame,
-    upsert_supabase,
+    upsert_frame_or_raise,
     write_artifact,
 )
 
@@ -1071,9 +1071,6 @@ def run_bootstrap(
         f"(budget left ${budget[0]:.2f})"
     )
     if upsert and not df.empty:
-        try:
-            n = upsert_supabase(df)
-            print(f"[databento-iv] upserted {n} rows to Supabase option_iv_history")
-        except Exception as exc:  # noqa: BLE001
-            print(f"[databento-iv] Supabase upsert skipped/failed: {exc}")
+        n = upsert_frame_or_raise(df, log_prefix="[databento-iv]")
+        print(f"[databento-iv] upserted {n} rows to Supabase option_iv_history")
     return df

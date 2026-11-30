@@ -20,6 +20,7 @@ from pathlib import Path
 
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 from modules.thetadata_iv_bootstrap import (
+    OptionIvUpsertError,
     default_history_window,
     last_settled_eod_date,
     run_bootstrap,
@@ -58,6 +59,11 @@ def main() -> int:
             artifact_path=args.artifact,
             upsert=not args.no_upsert,
         )
+    except OptionIvUpsertError as exc:
+        print(f"[iv-refresh] FAILED: {exc}", file=sys.stderr)
+        # GitHub Actions annotation. Fixed text — no exception payload.
+        print("::error::option_iv_history upsert failed")
+        return 1
     except Exception as exc:  # noqa: BLE001
         print(f"[iv-refresh] FAILED: {exc}", file=sys.stderr)
         return 1

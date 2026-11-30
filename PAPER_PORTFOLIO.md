@@ -27,6 +27,7 @@ Lots are evaluated once they clear a **~3-month / 91-day** minimum hold. Eligibl
 3. **Gain + holding period < 365 days** → hold for long-term treatment, **unless** cumulative harvested losses are large enough to offset the gain **and** the model no longer allocates to the name. If selling, least-gain / highest-basis lots go first.
 4. **Gain + holding period ≥ 365 days + no allocation** → sell as a long-term gain (again HIFO / least-gain first).
 5. **VOO sleeve** is buy-and-hold for benchmark purity (no TLH).
+6. **Still allocated, but open factor lots are above target notional** (weight × factor-sleeve value, including factor cash) and the lot has cleared the minimum hold → sell only the excess shares, least-gain / highest-basis first. The unsold slice stays open on the original lot (same cost per share and open date). Trim proceeds buy underweight names up to their target unless a wash-sale ban or a missing price blocks the buy; leftover dollars stay in factor cash. A name the model dropped still uses the full-lot exits above, and a loss that is still allocated is still rotated out as a whole lot.
 
 ### Example
 Week-1 QQQ lot at $100 basis and week-12 QQQ lot at $200 basis: if the model drops QQQ for SPY after both lots are eligible, sell the **$200** lot first so the low-basis winner can keep seasoning toward LTCG when policy allows.

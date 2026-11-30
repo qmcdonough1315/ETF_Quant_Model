@@ -226,7 +226,7 @@ Revised FRED series (`CPIAUCSL`, `M2SL`, `INDPRO`) are not taken from today's vi
 **Reported metrics**
 
 - Ending wealth vs start capital / total return
-- Annualized volatility & Sharpe of period returns (rf ~3%)
+- Annualized volatility & Sharpe of period returns. Sharpe subtracts the average Ken French RF in each holding window; `RESEARCH_RISK_FREE_RATE` (3%) is only the fallback when a window has no RF print. `summary.json` records `risk_free_source`.
 - Max drawdown, hit rate vs headline peer
 - Combined 50/50 book when the period pack is run
 

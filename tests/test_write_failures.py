@@ -122,6 +122,21 @@ def test_redact_secrets_strips_keys_and_credential_urls(monkeypatch):
     assert redact_secrets("price feed down") == "price feed down"
 
 
+def test_redact_secrets_covers_apca_aliases_without_alpaca_names(monkeypatch):
+    for name in (
+        "ALPACA_API_KEY_ID",
+        "ALPACA_API_SECRET_KEY",
+        "ALPACA_API_KEY",
+        "ALPACA_SECRET_KEY",
+        "ALPACA_API_BASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "apca-only-secret-value")
+    safe = redact_secrets("broker rejected apca-only-secret-value")
+    assert "apca-only-secret-value" not in safe
+    assert "[redacted]" in safe
+
+
 def test_thetadata_upsert_failure_writes_csv_then_raises(monkeypatch, tmp_path, capsys):
     _patch_theta(monkeypatch)
     monkeypatch.setenv("SUPABASE_KEY", "service-role-secret")

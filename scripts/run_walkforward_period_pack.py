@@ -240,6 +240,7 @@ def _period_row_from_etf(
             or results_df.attrs.get("n_error_windows")
             or 0
         ),
+        "survivorship_complete": bool(results_df.attrs.get("survivorship_complete", False)),
         "etf": etf_summary,
         "options": opt_summary,
         "combined": combined_summary,

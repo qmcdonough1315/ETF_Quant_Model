@@ -3,6 +3,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from sklearn.covariance import LedoitWolf
 import config
+from modules.point_in_time import category_for_ticker
 
 
 def _horizon_vol(monthly_returns: pd.Series, horizon: int) -> float:
@@ -113,7 +114,7 @@ def _cap_and_renormalize(w: np.ndarray, max_weight: float) -> np.ndarray:
 def _category_index_groups(tickers: list[str]) -> dict[str, list[int]]:
     groups: dict[str, list[int]] = {}
     for i, ticker in enumerate(tickers):
-        category = config.ETF_CATEGORY_BY_TICKER.get(ticker, "Other")
+        category = category_for_ticker(ticker)
         groups.setdefault(category, []).append(i)
     return groups
 
@@ -255,9 +256,7 @@ def construct_portfolio(
     eligible = eligible.copy()
     eligible["Opt_Mu"] = tilted_expected_returns(eligible, factor_preds)
     eligible["Ret_Risk"] = eligible["Total_Expected_Return_3M"] / eligible["Volatility"]
-    eligible["Category"] = eligible["Ticker"].map(
-        lambda t: config.ETF_CATEGORY_BY_TICKER.get(t, "Other")
-    )
+    eligible["Category"] = eligible["Ticker"].map(category_for_ticker)
 
     holdings_cap = config.MAX_HOLDINGS if max_holdings is None else max_holdings
     pool_n = max(holdings_cap, min(config.MVO_CANDIDATE_POOL, len(eligible)))

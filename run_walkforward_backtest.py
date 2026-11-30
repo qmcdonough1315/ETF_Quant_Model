@@ -33,7 +33,16 @@ from modules.data_ingestion import fetch_all_data, fetch_macro_vintages
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
 from modules.fund_scorer import score_and_rank_funds
-from modules.point_in_time import ken_french_asof, macro_asof, universe_asof
+from modules.point_in_time import (
+    apply_delist_to_prices,
+    apply_delist_to_returns,
+    backtest_tickers,
+    ken_french_asof,
+    macro_asof,
+    survivorship_complete,
+    universe_asof,
+    warn_incomplete_survivorship,
+)
 from modules.research_card import (
     holding_window_return,
     metrics_payload,
@@ -110,7 +119,7 @@ def run_walkforward_backtest(
     periods_per_year = periods_per_year_from_step(rebalance_step_months)
     horizon_label = f"{rebalance_step_months}M"
     mode = "equal-weight ablation" if equal_weight else "production Target_Weight"
-    traded_universe = [t.upper() for t in (universe or list(config.ETF_POPULATION))]
+    traded_universe = backtest_tickers(universe)
     sens_bps = tuple(
         float(x)
         for x in getattr(
@@ -133,8 +142,11 @@ def run_walkforward_backtest(
     print(f"Universe size: {len(traded_universe)}")
     print(
         "Point-in-time candidates: universe_asof "
-        "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
+        "(listed ≥12 months, not delisted; "
+        "data/etf_universe_history.csv + data/etf_universe_delisted.csv)"
     )
+    survivorship_ok = survivorship_complete()
+    warn_incomplete_survivorship()
     print(
         "Point-in-time macro: macro_asof on ALFRED vintages for CPIAUCSL, M2SL, INDPRO; "
         "T10Y2Y, BAA10Y, VIXCLS, DCOILWTICO, DTWEXBGS, DFII10, STLFSI4 stay on the FRED slice"
@@ -168,7 +180,12 @@ def run_walkforward_backtest(
     macro = _to_timestamp_index(macro)
 
     looks_like_prices = bool((prices.iloc[0].abs() > 1.0).any())
-    returns_df = prices.pct_change().dropna(how="all") if looks_like_prices else prices.copy()
+    if looks_like_prices:
+        prices = apply_delist_to_prices(prices)
+        returns_df = prices.pct_change().dropna(how="all")
+    else:
+        returns_df = prices.copy()
+    returns_df = apply_delist_to_returns(returns_df)
 
     all_dates = returns_df.index
     end_ts = pd.Timestamp(end_date) if end_date else all_dates.max()
@@ -463,6 +480,7 @@ def run_walkforward_backtest(
     results_df.attrs["start_date"] = start_date
     results_df.attrs["end_date"] = end_date
     results_df.attrs["n_error_windows"] = n_error_windows
+    results_df.attrs["survivorship_complete"] = bool(survivorship_ok)
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
@@ -491,6 +509,11 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "benchmarks": results_df.attrs.get("benchmark_summaries"),
         "horizon_label": results_df.attrs.get("horizon_label"),
         "cost_bps_one_way": results_df.attrs.get("cost_bps_one_way"),
+        "survivorship_complete": bool(
+            results_df.attrs.get("survivorship_complete")
+            if results_df.attrs.get("survivorship_complete") is not None
+            else survivorship_complete()
+        ),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)

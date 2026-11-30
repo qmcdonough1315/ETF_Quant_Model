@@ -79,4 +79,4 @@ Any one is enough to set kill-switch / skip new credit structures:
 2. `build_signal` / `propose_defined_risk_trade` return **skip** when active (fail closed).
 3. ETF DCA pause is a **desk/process** flag in summary logs until automation is added; do not silently invent sells.
 
-See also: [`EXECUTIVE_SUMMARY.md`](EXECUTIVE_SUMMARY.md) · [`OPTIONS_BOOK.md`](OPTIONS_BOOK.md) · [`AGENT_CHECKLIST_1_13.md`](AGENT_CHECKLIST_1_13.md) #3.
+See also: [`EXECUTIVE_SUMMARY.md`](EXECUTIVE_SUMMARY.md) · [`OPTIONS_BOOK.md`](OPTIONS_BOOK.md).

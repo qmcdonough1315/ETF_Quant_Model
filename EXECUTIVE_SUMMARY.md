@@ -51,5 +51,3 @@ While those exposures mature, equity markets remain **choppy**. Option markets c
 Research-to-paper infrastructure already in repo: weekly model run, Supabase publishing, Alpaca paper execution paths, IV history bootstrap/refresh for live IV Rank (no demo vol), tax-aware ETF DCA/TLH rules, kill-switch policy, and HITL options desk flow.
 
 Ops: [`DESK_RUNBOOK.md`](DESK_RUNBOOK.md) · [`OPTIONS_RISK_OPS.md`](OPTIONS_RISK_OPS.md) · [`RISK_POLICY.md`](RISK_POLICY.md) — **15% combined NAV drawdown** de-risks the book (with 25% cash, ≈**20%** on the ETF+options risk sleeves).
-
-Internal build queue: [`AGENT_CHECKLIST_1_13.md`](AGENT_CHECKLIST_1_13.md).

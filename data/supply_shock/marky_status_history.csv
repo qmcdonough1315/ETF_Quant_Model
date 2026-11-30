@@ -1,0 +1,19 @@
+thesis_id,scored_on,status_raw,status_ordinal,note
+T1,2026-11-22,Not working (not falsified),-1,NAND warning and AI rout. Fundamental test is 17 Dec
+T2,2026-11-22,Too early,0,Asia has not traded since. US SOX −10.7% on 20 Nov points to a weak Monday
+T3,2026-11-22,Not working,-1,Longs slightly underperformed. LITE is now an MRVL merger proxy (missed last week)
+T4,2026-11-22,Not working (not falsified),-1,Erste downgrade on 2027 orders; no new cancellations reported
+T5,2026-11-22,Working (relative),1,Incumbents beat CRWV by 5–7 pts; absolute losses
+T6,2026-11-22,Not working / too early,-1,One risk-off day. Cliff is 27 Nov; falsifier watch
+T7,2026-11-22,Working,1,Dispersion widened. IG OAS below the 1.20% falsifier
+T8,2026-11-22,Working,1,Flight to quality. 10Y well below the 5.31% falsifier
+T1,2026-11-29,Not working (not falsified),-1,Recovered half the drawdown. DRAM contract slope flattening is a yellow flag [24]. Test is 17 Dec
+T2,2026-11-29,Working,1,Strongest rebound in the chain. No CCL lead-time relief reported [1]
+T3,2026-11-29,Not working,-1,COHR and AXTI moved together. LITE dragged by a wider deal spread
+T4,2026-11-29,Not working (not falsified),-1,+5.1% this week; no new cancellations [1]
+T5,2026-11-29,Not working (relative),-1,"CRWV's short-covering bounce erased the gap, even as its bonds fell [17]. TCEQ resumption weakens the moratorium leg [1]"
+T6,2026-11-29,Working,1,~11-pt spread. The cliff moved to 27 Jan [1][28]; thesis rolls to that date
+T7,2026-11-29,Working,1,Clear dispersion. IG OAS still below the 1.20% falsifier [4]
+T8,2026-11-29,Working,1,Flat this week; well inside the 5.31% falsifier [3]
+T9,2026-11-29,Not working (not falsified),-1,Hot GDP/PCE lifted the front end. Falsifier is +55bp
+T10,2026-11-29,Too early,0,MU ahead by ~1 pt. SNDK falsifier is +10 pts

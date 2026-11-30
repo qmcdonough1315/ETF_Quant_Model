@@ -3,6 +3,48 @@ import numpy as np
 import config
 from modules.portfolio_optimizer import attach_horizon_volatility, construct_portfolio
 
+
+def _factor_set(states: pd.DataFrame) -> list[str]:
+    """Infer the regressors from the Kalman columns.
+
+    A bond profile has TERM and DEF betas and not the equity-only betas.
+    Anything else, including a fixed-income name that fell back because the
+    bond sample was shorter than the seed, is the six-factor set.
+    """
+    columns = set(states.columns)
+    bond = list(getattr(config, "BOND_FACTORS", ["Mkt_RF", "TERM", "DEF"]))
+    bond_cols = {config.FACTOR_STATE_COLUMNS[f] for f in bond}
+    equity_only = {
+        config.FACTOR_STATE_COLUMNS[f]
+        for f in config.TARGET_FACTORS
+        if f not in bond
+    }
+    if bond_cols.issubset(columns) and not (equity_only & columns):
+        return bond
+    return list(config.TARGET_FACTORS)
+
+
+def _state_value(recent: pd.Series, factor: str, *, required: bool) -> float:
+    column = config.FACTOR_STATE_COLUMNS[factor]
+    if column not in recent.index or pd.isna(recent[column]):
+        if required:
+            raise KeyError(f"{factor} beta column {column} is missing")
+        # Not estimated on this factor set. Zero keeps the RMW screen and the
+        # HML/CMA tilt from treating a missing loading as a drag.
+        return 0.0
+    return float(recent[column])
+
+
+def _tilted_prediction(factor: str, factor_preds: dict) -> float:
+    if factor not in factor_preds:
+        raise KeyError(
+            f"No forecast for {factor}. Fixed-income scoring needs Mkt_RF, TERM, "
+            "and DEF predictions when that name was fit on BOND_FACTORS."
+        )
+    tilt = float(config.FACTOR_TILTS.get(factor, 1.0))
+    return float(factor_preds[factor]) * tilt
+
+
 def score_and_rank_funds(
     beta_profiles: dict,
     forecast_report: dict,
@@ -15,11 +57,10 @@ def score_and_rank_funds(
         restricted_tickers = []
 
     factor_preds = forecast_report["predictions"]
-
-    # Apply configured tilts (e.g., overweight HML & CMA)
-    tilted_preds = [factor_preds[f] * config.FACTOR_TILTS[f] for f in config.TARGET_FACTORS]
-    predicted_vector = np.array(tilted_preds)
     horizon = config.FORECAST_HORIZON_MONTHS
+    include_bond_columns = bool(getattr(config, "FIXED_INCOME_FACTORS", False)) or any(
+        _factor_set(df) != list(config.TARGET_FACTORS) for df in beta_profiles.values()
+    )
 
     scoring_data = []
 
@@ -38,35 +79,36 @@ def score_and_rank_funds(
             .iloc[-1]
         )
 
+        factors = _factor_set(df)
         beta_vector = np.array(
-            [
-                recent_states["beta_mkt"],
-                recent_states["beta_smb"],
-                recent_states["beta_hml"],
-                recent_states["beta_rmw"],
-                recent_states["beta_cma"],
-                recent_states["beta_wml"],
-            ]
+            [_state_value(recent_states, factor, required=True) for factor in factors]
         )
-
-        expected_factor_return = np.dot(beta_vector, predicted_vector)
+        predicted_vector = np.array(
+            [_tilted_prediction(factor, factor_preds) for factor in factors]
+        )
+        expected_factor_return = float(np.dot(beta_vector, predicted_vector))
 
         # Kalman alpha is a monthly intercept; compound to the forecast horizon
         alpha_horizon = ((1 + recent_states["alpha"]) ** horizon) - 1
 
-        scoring_data.append(
-            {
-                "Ticker": ticker,
-                "Expected_Factor_Return_3M": expected_factor_return,
-                "Raw_Alpha_3M": alpha_horizon,
-                "Beta_Mkt": recent_states["beta_mkt"],
-                "Beta_SMB": recent_states["beta_smb"],
-                "Beta_HML": recent_states["beta_hml"],
-                "Beta_RMW": recent_states["beta_rmw"],
-                "Beta_CMA": recent_states["beta_cma"],
-                "Beta_WML": recent_states["beta_wml"],
-            }
-        )
+        row = {
+            "Ticker": ticker,
+            "Expected_Factor_Return_3M": expected_factor_return,
+            "Raw_Alpha_3M": alpha_horizon,
+        }
+        for factor in config.TARGET_FACTORS:
+            row[config.FACTOR_SCORE_COLUMNS[factor]] = _state_value(
+                recent_states, factor, required=factor in factors
+            )
+        if include_bond_columns:
+            for factor in config.BOND_FACTORS:
+                if factor in config.TARGET_FACTORS:
+                    continue
+                row[config.FACTOR_SCORE_COLUMNS[factor]] = _state_value(
+                    recent_states, factor, required=factor in factors
+                )
+            row["Factor_Set"] = "bond" if factors == list(config.BOND_FACTORS) else "equity"
+        scoring_data.append(row)
 
     scores_df = pd.DataFrame(scoring_data)
     if scores_df.empty:
@@ -93,15 +135,15 @@ def score_and_rank_funds(
     if top_picks.empty:
         return pd.DataFrame(), pd.DataFrame(), scores_df
 
-    beta_cols = [
-        "Ticker",
-        "Beta_Mkt",
-        "Beta_SMB",
-        "Beta_HML",
-        "Beta_RMW",
-        "Beta_CMA",
-        "Beta_WML",
+    beta_cols = ["Ticker"] + [
+        config.FACTOR_SCORE_COLUMNS[factor] for factor in config.TARGET_FACTORS
     ]
+    for factor in getattr(config, "BOND_FACTORS", []):
+        column = config.FACTOR_SCORE_COLUMNS.get(factor)
+        if column and column in top_picks.columns and column not in beta_cols:
+            beta_cols.append(column)
+    if "Factor_Set" in top_picks.columns:
+        beta_cols.append("Factor_Set")
     top_betas_df = top_picks[beta_cols].copy()
 
     # Full scored universe (pre-MVO) for options-sleeve composites / analytics.

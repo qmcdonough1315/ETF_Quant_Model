@@ -581,6 +581,7 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         ),
         "kalman": results_df.attrs.get("kalman"),
         "macro_vintage_source": results_df.attrs.get("macro_vintage_source"),
+        "fixed_income_factors": bool(getattr(config, "FIXED_INCOME_FACTORS", False)),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)

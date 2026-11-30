@@ -21,6 +21,13 @@ alfred_cache, or revised_fallback.
 Factor tilts: scoring multiplies each forecast by config.FACTOR_TILTS.
 --no-tilts sets every tilt to 1.0 for that run only and does not edit the
 dict in config.py. summary.json records the factor_tilts mapping used.
+
+tune: HOLD_OUT is tune=False and is the out-of-sample report card. FULL is
+the pre-lock development span (tune=True). A tune=False run loads
+data/research_card/locked_knobs.json, writes frozen_knobs on summary.json,
+and refuses in-run knob updates. --allow-unlocked-knobs runs when config.py
+has drifted from that file; fitting stays off. The CLI default period stays
+FULL so --smoke and callers that omit --period keep the development window.
 """
 
 from __future__ import annotations
@@ -67,6 +74,16 @@ from modules.research_card import (
     required_benchmark_tickers,
     write_json,
 )
+from modules.research_knobs import (
+    KnobFreeze,
+    ResearchKnobsFrozen,
+    applied_knobs,
+    assert_knobs_still_frozen,
+    fit_research_knobs,
+    prepare_knob_freeze,
+    report_card_banner,
+    snapshot_research_knobs,
+)
 from modules.walkforward_metrics import (
     calculate_sharpe_ratio_from_period_rf,
     exclude_error_windows,
@@ -102,6 +119,17 @@ def resolve_period(
         int(rebalance_step_months or config.FORECAST_HORIZON_MONTHS),
         True,
     )
+
+
+def resolve_tune_flag(period_id: str, tune: bool | None) -> bool:
+    """Period flag when the caller did not pass ``tune`` explicitly."""
+    if tune is not None:
+        return bool(tune)
+    key = str(period_id).upper()
+    spec = config.BACKTEST_PERIODS.get(key)
+    if not spec:
+        return True
+    return bool(spec.get("tune", True))
 
 
 _PERIODS_REQUIRING_ALFRED = frozenset({"HOLD_OUT", "FULL"})
@@ -176,7 +204,67 @@ def run_walkforward_backtest(
     fail_on_error: Optional[bool] = None,
     allow_revised_macro: bool = False,
     no_tilts: bool = False,
+    tune: Optional[bool] = None,
+    allow_unlocked_knobs: bool = False,
+    locked_knobs_path: Optional[str | Path] = None,
 ) -> pd.DataFrame:
+    """Walk-forward the ETF sleeve.
+
+    ``tune`` defaults to the period's flag (``False`` for HOLD_OUT). A
+    tune=False run freezes research knobs: it loads the lockfile, records
+    ``frozen_knobs`` on the summary, and refuses in-run updates.
+    """
+    tune_flag = resolve_tune_flag(period_id, tune)
+    freeze = prepare_knob_freeze(
+        tune=tune_flag,
+        period_id=period_id,
+        allow_unlocked_knobs=allow_unlocked_knobs,
+        lock_path=Path(locked_knobs_path) if locked_knobs_path is not None else None,
+    )
+    with applied_knobs(freeze.apply_knobs):
+        return _execute_walkforward(
+            start_date,
+            end_date,
+            initial_capital,
+            max_holdings,
+            rebalance_step_months,
+            risk_free_rate,
+            equal_weight=equal_weight,
+            cost_bps_one_way=cost_bps_one_way,
+            period_id=period_id,
+            universe=universe,
+            cost_sensitivity=cost_sensitivity,
+            artifact_dir=artifact_dir,
+            fail_on_error=fail_on_error,
+            allow_revised_macro=allow_revised_macro,
+            no_tilts=no_tilts,
+            tune_flag=tune_flag,
+            freeze=freeze,
+        )
+
+
+def _execute_walkforward(
+    start_date: str = "2019-01-31",
+    end_date: Optional[str] = "2024-06-30",
+    initial_capital: float = None,
+    max_holdings: int = None,
+    rebalance_step_months: int = 3,
+    risk_free_rate: float = None,
+    *,
+    equal_weight: bool = False,
+    cost_bps_one_way: float = None,
+    period_id: str = "CUSTOM",
+    universe: Optional[list[str]] = None,
+    cost_sensitivity: bool = False,
+    artifact_dir: Optional[str | Path] = None,
+    fail_on_error: Optional[bool] = None,
+    allow_revised_macro: bool = False,
+    no_tilts: bool = False,
+    tune_flag: bool = True,
+    freeze: KnobFreeze | None = None,
+) -> pd.DataFrame:
+    if freeze is None:
+        raise RuntimeError("walk-forward knob freeze was not prepared")
     if initial_capital is None:
         initial_capital = float(config.RESEARCH_ETF_CAPITAL_USD)
     if max_holdings is None:
@@ -191,6 +279,9 @@ def run_walkforward_backtest(
         # Report-card windows must not publish a Sharpe flattered by failed fits.
         fail_on_error = str(period_id).upper() in {"HOLD_OUT", "FULL"}
     factor_tilts = resolve_factor_tilts(no_tilts=no_tilts)
+    # Sole in-run fitting hook. No grid search runs today. A later tuner must
+    # pass its chosen knobs here; tune=False raises instead of applying them.
+    fit_research_knobs(tune_flag, None)
 
     periods_per_year = periods_per_year_from_step(rebalance_step_months)
     horizon_label = f"{rebalance_step_months}M"
@@ -213,7 +304,14 @@ def run_walkforward_backtest(
     _require_alfred_vintages(period_id, vintage_source, allow_revised_macro)
 
     print("=" * 70)
-    print(f"WALK-FORWARD BACKTEST [{period_id}] ({start_date} → {end_date or 'latest'})")
+    print(
+        f"WALK-FORWARD BACKTEST [{period_id}] tune={tune_flag} "
+        f"({start_date} → {end_date or 'latest'})"
+    )
+    print(report_card_banner(period_id, tune=tune_flag, headline_oos=freeze.headline_oos))
+    if freeze.headline_oos:
+        print("headline_oos=True")
+    _print_knob_freeze(freeze)
     print(f"Holding / rebalance step: {rebalance_step_months} months | mode: {mode}")
     if no_tilts:
         print(
@@ -287,6 +385,7 @@ def run_walkforward_backtest(
 
     if len(rebalance_dates) < rebalance_step_months + 1:
         print("Not enough date points to execute walk-forward steps.")
+        _refuse_if_knobs_moved(freeze)
         return pd.DataFrame()
 
     first = rebalance_dates[0]
@@ -337,6 +436,8 @@ def run_walkforward_backtest(
                 selected_tickers = (
                     top_picks_df["Ticker"].tolist() if not top_picks_df.empty else []
                 )
+            except ResearchKnobsFrozen:
+                raise
             except Exception as e:  # noqa: BLE001 — a failed fit is not a 0% return
                 print(f"Warning on {current_date.strftime('%Y-%m-%d')}: {e}")
                 errored = True
@@ -410,6 +511,7 @@ def run_walkforward_backtest(
 
     results_df = pd.DataFrame(history)
     if results_df.empty:
+        _refuse_if_knobs_moved(freeze)
         return results_df
 
     rf_monthly = factors["RF"] if "RF" in factors.columns else None
@@ -552,6 +654,12 @@ def run_walkforward_backtest(
         f"flat {risk_free_rate:.2%} annual only as fallback)"
     )
     print(f"macro_vintage_source={vintage_source}")
+    print(report_card_banner(period_id, tune=tune_flag, headline_oos=freeze.headline_oos))
+    if not tune_flag:
+        print(
+            "tune=False: research knobs are frozen for this run "
+            "(frozen_knobs in summary.json; in-run fitting is refused)."
+        )
 
     if cost_sensitivity and "Gross_Return" in metric_df.columns and len(metric_df):
         ladder = apply_cost_ladder(
@@ -595,6 +703,12 @@ def run_walkforward_backtest(
     results_df.attrs["macro_vintage_source"] = vintage_source
     results_df.attrs["factor_tilts"] = factor_tilts
     results_df.attrs["no_tilts"] = bool(no_tilts)
+    _refuse_if_knobs_moved(freeze)
+    knob_fields = freeze.summary_fields()
+    results_df.attrs["tune"] = knob_fields["tune"]
+    results_df.attrs["headline_oos"] = knob_fields["headline_oos"]
+    results_df.attrs["frozen_knobs"] = knob_fields["frozen_knobs"]
+    results_df.attrs["knob_lock"] = knob_fields["knob_lock"]
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
@@ -633,6 +747,10 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "factor_tilts": results_df.attrs.get("factor_tilts"),
         "no_tilts": bool(results_df.attrs.get("no_tilts", False)),
         "fixed_income_factors": bool(getattr(config, "FIXED_INCOME_FACTORS", False)),
+        "tune": _summary_tune(period_id, results_df),
+        "headline_oos": _summary_headline_oos(period_id, results_df),
+        "frozen_knobs": _summary_frozen_knobs(period_id, results_df),
+        "knob_lock": results_df.attrs.get("knob_lock"),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)
@@ -645,6 +763,59 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         write_json(fallback / "summary.json", summary)
         print(f"WARNING: steps.csv write failed ({e}); wrote fallback under {fallback}")
     print(f"Wrote ETF artifacts under {out}")
+
+
+def _summary_tune(period_id: str, results_df: pd.DataFrame) -> bool:
+    if "tune" in results_df.attrs:
+        return bool(results_df.attrs["tune"])
+    return resolve_tune_flag(period_id, None)
+
+
+def _summary_headline_oos(period_id: str, results_df: pd.DataFrame) -> bool:
+    if "headline_oos" in results_df.attrs:
+        return bool(results_df.attrs["headline_oos"])
+    return str(period_id).upper() == "HOLD_OUT"
+
+
+def _summary_frozen_knobs(period_id: str, results_df: pd.DataFrame):
+    if "frozen_knobs" in results_df.attrs:
+        return results_df.attrs["frozen_knobs"]
+    if _summary_tune(period_id, results_df):
+        return None
+    return snapshot_research_knobs()
+
+
+def _print_knob_freeze(freeze: KnobFreeze) -> None:
+    if freeze.tune:
+        return
+    if freeze.knob_lock_override:
+        drifted = ", ".join(freeze.knob_drift) or "(none)"
+        print(
+            "WARNING: --allow-unlocked-knobs is set and config.py differs from "
+            f"{freeze.lock_display} on: {drifted}. "
+            "This run uses the live knobs, so it is not the locked report card. "
+            "In-run fitting is still refused."
+        )
+        return
+    if freeze.lock_written:
+        print(
+            f"Wrote {freeze.lock_display} from the current config.py knobs. "
+            "Treat that file as the HOLD_OUT lock as of this run. "
+            "It is not a reconstruction of knobs from before 2024-07-31. "
+            "In-run fitting is refused."
+        )
+        return
+    print(
+        f"Research knobs frozen from {freeze.lock_display} "
+        "(config.py matches the lock). In-run fitting is refused."
+    )
+
+
+def _refuse_if_knobs_moved(freeze: KnobFreeze) -> None:
+    try:
+        assert_knobs_still_frozen(freeze)
+    except ResearchKnobsFrozen as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _fmt_pct(x: Any) -> str:
@@ -728,6 +899,15 @@ def main() -> None:
             "macro_vintage_source=revised_fallback."
         ),
     )
+    parser.add_argument(
+        "--allow-unlocked-knobs",
+        action="store_true",
+        help=(
+            "tune=False (HOLD_OUT) loads data/research_card/locked_knobs.json and "
+            "exits when config.py differs. Pass this to run with the live knobs "
+            "anyway. In-run fitting stays off, and the summary records the drift."
+        ),
+    )
     args = parser.parse_args()
 
     period_id, start, end, step, tune = resolve_period(
@@ -741,12 +921,6 @@ def main() -> None:
                 "COVID", args.start, args.end, args.step_months
             )
         print(f"SMOKE mode: universe={universe} period={period_id}")
-
-    if not tune:
-        print(
-            f"NOTE: period {period_id} is marked tune=False (HOLD_OUT). "
-            "Use for reporting only — do not fit hyperparameters on this slice."
-        )
 
     run_walkforward_backtest(
         start_date=start,
@@ -763,6 +937,8 @@ def main() -> None:
         fail_on_error=args.fail_on_error,
         allow_revised_macro=bool(args.allow_revised_macro),
         no_tilts=bool(args.no_tilts),
+        tune=tune,
+        allow_unlocked_knobs=bool(args.allow_unlocked_knobs),
     )
 
 

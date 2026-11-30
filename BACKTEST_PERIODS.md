@@ -30,9 +30,12 @@ PYTHONPATH=. python3 run_options_sleeve_backtest.py --period HOLD_OUT --from-sup
 **Rules**
 
 - Default compounding uses production **`Target_Weight`** (Σ wᵢ rᵢ), not equal-weight mean.
-- **`HOLD_OUT` is report-only** after lock — do not tune model knobs on it.
+- **`HOLD_OUT` is the out-of-sample headline** (the report card). **`FULL` is the pre-lock development span** used to tune knobs. Quote `HOLD_OUT` after the knobs are locked.
+- **`tune=False` freezes knobs.** The run writes `tune` and `frozen_knobs` on `summary.json` and refuses in-run hyperparameter updates (`fit_research_knobs` is the only fitting hook; it raises when `tune` is False). This is not a printed note.
+- **Lockfile:** `data/research_card/locked_knobs.json` is the snapshot a `tune=False` run loads. It was taken from `config.py` in the commit that added the file. It is not a reconstruction of knobs from before 2024-07-31. If `config.py` differs, the run exits. `--allow-unlocked-knobs` uses the live knobs, records the drift, and still refuses in-run fitting.
+- **CLI default stays `FULL`.** `BACKTEST_DEFAULT_PERIOD` is the development window so `--smoke` and callers that omit `--period` do not silently run the report card. Ask for the headline with `--period HOLD_OUT`.
 - **`HOLD_OUT` and `FULL` require ALFRED vintages.** If `fetch_macro_vintages` has no live download and no `data/macro_vintages.csv`, those periods exit 1 (`macro_vintage_source=revised_fallback`) instead of filling CPI, M2, and industrial production from revised FRED. `--allow-revised-macro` runs that fallback on purpose and records it in `summary.json`.
-- **No tuned window overlaps `HOLD_OUT`.** Every `tune=True` period ends before `HOLD_OUT` starts (2024-07-31). `FULL` and `THEME_3_6` end **2024-06-30**. `assert_tune_periods_precede_hold_out()` runs when `config.py` is imported.
+- **No tuned window overlaps `HOLD_OUT`.** Every `tune=True` period ends before `HOLD_OUT` starts (2024-07-31). `FULL` and `THEME_3_6` end **2024-06-30**. `assert_tune_periods_precede_hold_out()` runs when `config.py` is imported. Period start and end dates are unchanged.
 - If universe coverage is thin before ~2019, skip or annotate `VOL_18`; prefer `FULL` start when ≥80% of traded names have returns.
 - Headline research-card equity cost: **5 bps** one-way (`RESEARCH_EQUITY_COST_BPS_ONE_WAY`). Sensitivity ladder remains **0 / 5 / 10** via `--cost-sensitivity`.
 - `BACKTEST_EQUITY_COST_BPS_ONE_WAY` is **5.0** as well. `backtest_engine.py` previously defaulted to 0 bps, so a fresh engine run pays 5 bps one-way.
@@ -42,8 +45,8 @@ PYTHONPATH=. python3 run_options_sleeve_backtest.py --period HOLD_OUT --from-sup
 
 | ID | Start | End | Step | Tune? | Role |
 |---|---|---|---|---|---|
-| `FULL` | 2019-01 | 2024-06 | 3M | yes | Headline (stops before HOLD_OUT) |
-| `HOLD_OUT` | 2024-07 | latest | 3M | **no** | Locked report card |
+| `FULL` | 2019-01 | 2024-06 | 3M | yes | Pre-lock development / tuning span (stops before HOLD_OUT) |
+| `HOLD_OUT` | 2024-07 | latest | 3M | **no** | Out-of-sample headline report card (knobs frozen) |
 | `COVID` | 2020-01 | 2020-12 | 3M | yes | Crash tape |
 | `BEAR_22` | 2022-01 | 2022-12 | 3M | yes | Rates/inflation bear |
 | `VOL_18` | 2018-01 | 2018-12 | 3M | yes | Late-cycle vol (coverage check) |

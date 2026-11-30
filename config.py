@@ -208,9 +208,14 @@ HML_CMA_TILT_INTENSITY = 1.0
 # BACKTEST_EQUITY_COST_SENSITIVITY_BPS (--cost-sensitivity).
 BACKTEST_EQUITY_COST_BPS_ONE_WAY = 5.0
 BACKTEST_EQUITY_COST_SENSITIVITY_BPS = (0.0, 5.0, 10.0)
+# CLI default stays FULL. --smoke and callers that omit --period treat the
+# default as the development window (smoke switches to COVID only when --period
+# is still this default). HOLD_OUT is the out-of-sample headline and has to be
+# requested with --period HOLD_OUT. Do not flip this to HOLD_OUT without
+# updating those callers.
 BACKTEST_DEFAULT_PERIOD = "FULL"
 # Frozen windows for Wave A research. end=None → use latest available month in data.
-# tune=False means do not fit hyperparameters on that slice (HOLD_OUT).
+# tune=False freezes research knobs for that slice (HOLD_OUT is the report card).
 # Every tune=True window must end before HOLD_OUT starts so a tuned run has not
 # already seen the report card. Asserted at import (see below).
 BACKTEST_PERIODS = {
@@ -219,14 +224,14 @@ BACKTEST_PERIODS = {
         "end": "2024-06-30",
         "rebalance_step_months": 3,
         "tune": True,
-        "label": "Headline span through 2024-06; ends before locked HOLD_OUT",
+        "label": "Pre-lock development span through 2024-06; not the out-of-sample headline",
     },
     "HOLD_OUT": {
         "start": "2024-07-31",
         "end": None,
         "rebalance_step_months": 3,
         "tune": False,
-        "label": "Report card only — do not tune knobs after locking",
+        "label": "Out-of-sample report card — knobs frozen; do not tune after locking",
     },
     "COVID": {
         "start": "2020-01-31",

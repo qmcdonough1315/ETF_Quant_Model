@@ -212,6 +212,10 @@ Revised FRED series (`CPIAUCSL`, `M2SL`, `INDPRO`) are not taken from today's vi
 
 **Frozen windows:** [`BACKTEST_PERIODS.md`](BACKTEST_PERIODS.md) / `config.BACKTEST_PERIODS` (`FULL`, `HOLD_OUT`, `COVID`, `BEAR_22`, …).
 
+**Out-of-sample headline:** `HOLD_OUT` (2024-07-31 through the latest month, `tune=False`) is the report card. `FULL` (2019-01-31 through 2024-06-30, `tune=True`) is the pre-lock span used to develop and tune knobs. Quote `HOLD_OUT` for the out-of-sample result. `BACKTEST_DEFAULT_PERIOD` stays `FULL` so `--smoke` and a run that omits `--period` keep the development window; smoke still switches that default over to `COVID`.
+
+A `tune=False` run freezes the research knobs. It loads `data/research_card/locked_knobs.json` (a snapshot of `config.py` as of the commit that added the file, not a reconstruction of the knobs from before 2024-07-31), writes that snapshot to `summary.json` as `frozen_knobs`, and refuses in-run hyperparameter updates. If `config.py` differs from the lockfile, the run exits. `--allow-unlocked-knobs` runs with the live knobs anyway and records the drift; fitting stays off.
+
 **Research card ($100k allocator view):** 50/50 ETF model / options book (ops reserve included in the options book). Period pack writes `period_matrix.json` for the quirkmacro.com **Research** tab.
 
 **Benchmarks compound in parallel on the same holding windows:**
@@ -224,6 +228,8 @@ Revised FRED series (`CPIAUCSL`, `M2SL`, `INDPRO`) are not taken from today's vi
 | **VGT** | Tech-heavy style stress |
 
 **Reported metrics**
+
+The out-of-sample headline is the `HOLD_OUT` report card. `FULL` is the pre-lock development span, not the number to quote after the knobs are locked.
 
 - Ending wealth vs start capital / total return
 - Annualized volatility & Sharpe of period returns (rf ~3%)
@@ -267,6 +273,7 @@ Prefer comparing **risk-adjusted** outcomes (Sharpe, drawdown behavior) and **im
 | `modules/etf_orders.py` | Alpaca equity buy proposals |
 | `modules/supabase_exporter.py` | Persist predictions / weights |
 | `backtest_engine.py` / `run_walkforward_backtest.py` | Historical walk-forward |
+| `modules/research_knobs.py` | tune=False lockfile, frozen knobs, and the fitting hook |
 | `.github/workflows/weekly_run.yml` | Scheduled production run |
 | `requirements.txt` | Pinned runtime dependencies (Python 3.12) |
 
@@ -312,7 +319,9 @@ PYTHONPATH=. python -m pytest tests/ -q
 python main.py
 
 # Research backtest (production weights; see BACKTEST_PERIODS.md)
+# FULL is the pre-lock development span (CLI default). HOLD_OUT is the out-of-sample headline.
 PYTHONPATH=. python3 run_walkforward_backtest.py --period FULL
+PYTHONPATH=. python3 run_walkforward_backtest.py --period HOLD_OUT
 PYTHONPATH=. python3 run_walkforward_backtest.py --period COVID --cost-bps 5
 PYTHONPATH=. python3 run_walkforward_backtest.py --period COVID --cost-sensitivity
 PYTHONPATH=. python3 run_walkforward_backtest.py --smoke   # fast end-to-end on a small liquid universe

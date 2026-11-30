@@ -12,6 +12,11 @@ Research-card benchmarks: VOO, JEPI, VOO_JEPI_50_50, VGT (see config.RESEARCH_BE
 A rebalance that raises is recorded Status=error with a NaN strategy return and
 is excluded from metrics. It is not a 0% window. --fail-on-error (default on
 for HOLD_OUT and FULL) exits non-zero when any window errors.
+
+HOLD_OUT and FULL also exit when ALFRED vintages are unavailable. CPIAUCSL,
+M2SL, and INDPRO are not filled from revised FRED unless --allow-revised-macro
+is passed. summary.json records macro_vintage_source as alfred_live,
+alfred_cache, or revised_fallback.
 """
 
 from __future__ import annotations
@@ -29,7 +34,11 @@ from modules.backtest_returns import (
     normalize_weights,
     portfolio_period_detail,
 )
-from modules.data_ingestion import fetch_all_data, fetch_macro_vintages
+from modules.data_ingestion import (
+    fetch_all_data,
+    fetch_macro_vintages,
+    macro_vintage_source,
+)
 from modules.dynamic_beta_estimator import (
     aggregate_kalman_snapshots,
     kalman_run_snapshot,
@@ -81,6 +90,30 @@ def resolve_period(
     )
 
 
+_PERIODS_REQUIRING_ALFRED = frozenset({"HOLD_OUT", "FULL"})
+
+
+def _require_alfred_vintages(
+    period_id: str,
+    source: str,
+    allow_revised_macro: bool,
+) -> None:
+    """HOLD_OUT and FULL must not silently copy revised CPI, M2, or INDPRO."""
+    key = str(period_id).upper()
+    if key not in _PERIODS_REQUIRING_ALFRED:
+        return
+    if source != "revised_fallback" or allow_revised_macro:
+        return
+    raise SystemExit(
+        f"Refusing to run {key}: ALFRED vintages are unavailable "
+        "(macro_vintage_source=revised_fallback). CPIAUCSL, M2SL, and INDPRO "
+        "would use revised FRED values, so a revision published after the "
+        "decision date stays inside the window. Set FRED_API_KEY and cache "
+        "data/macro_vintages.csv, or pass --allow-revised-macro to run that "
+        "fallback on purpose."
+    )
+
+
 def run_walkforward_backtest(
     start_date: str = "2019-01-31",
     end_date: Optional[str] = "2024-06-30",
@@ -96,6 +129,7 @@ def run_walkforward_backtest(
     cost_sensitivity: bool = False,
     artifact_dir: Optional[str | Path] = None,
     fail_on_error: Optional[bool] = None,
+    allow_revised_macro: bool = False,
 ) -> pd.DataFrame:
     if initial_capital is None:
         initial_capital = float(config.RESEARCH_ETF_CAPITAL_USD)
@@ -124,6 +158,13 @@ def run_walkforward_backtest(
     bench_tickers = required_benchmark_tickers()
     bench_specs = config.RESEARCH_BENCHMARKS
 
+    # Same history window as fetch_all_data, not the backtest start: training
+    # rows need vintages from before the first rebalance. Resolve the source
+    # before the price download so HOLD_OUT / FULL can refuse without one.
+    vintages = fetch_macro_vintages()
+    vintage_source = macro_vintage_source(vintages)
+    _require_alfred_vintages(period_id, vintage_source, allow_revised_macro)
+
     print("=" * 70)
     print(f"WALK-FORWARD BACKTEST [{period_id}] ({start_date} → {end_date or 'latest'})")
     print(f"Holding / rebalance step: {rebalance_step_months} months | mode: {mode}")
@@ -143,14 +184,17 @@ def run_walkforward_backtest(
         "Point-in-time macro: macro_asof on ALFRED vintages for CPIAUCSL, M2SL, INDPRO; "
         "T10Y2Y, BAA10Y, VIXCLS, DCOILWTICO, DTWEXBGS, DFII10, STLFSI4 stay on the FRED slice"
     )
+    print(f"macro_vintage_source={vintage_source}")
+    if vintage_source == "revised_fallback":
+        print(
+            "NOTE: ALFRED vintages were not loaded. CPIAUCSL, M2SL, and INDPRO "
+            "use revised FRED values for this run."
+        )
     print(f"Benchmarks: {', '.join(bench_specs)}")
     print("=" * 70)
 
     all_etfs = list(set(traded_universe + bench_tickers + ["VTI", "SPY", "VOO"]))
     prices, factors, macro = fetch_all_data(all_etfs)
-    # Same history window as fetch_all_data, not the backtest start: training
-    # rows need vintages from before the first rebalance.
-    vintages = fetch_macro_vintages()
 
     print("Benchmark coverage:")
     for ticker in bench_tickers:
@@ -443,6 +487,7 @@ def run_walkforward_backtest(
         f"(average Ken French RF inside each holding window; "
         f"flat {risk_free_rate:.2%} annual only as fallback)"
     )
+    print(f"macro_vintage_source={vintage_source}")
 
     if cost_sensitivity and "Gross_Return" in metric_df.columns and len(metric_df):
         ladder = apply_cost_ladder(
@@ -482,6 +527,7 @@ def run_walkforward_backtest(
     results_df.attrs["end_date"] = end_date
     results_df.attrs["n_error_windows"] = n_error_windows
     results_df.attrs["kalman"] = kalman_summary
+    results_df.attrs["macro_vintage_source"] = vintage_source
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
@@ -511,6 +557,7 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "horizon_label": results_df.attrs.get("horizon_label"),
         "cost_bps_one_way": results_df.attrs.get("cost_bps_one_way"),
         "kalman": results_df.attrs.get("kalman"),
+        "macro_vintage_source": results_df.attrs.get("macro_vintage_source"),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)
@@ -588,6 +635,16 @@ def main() -> None:
             "--no-fail-on-error keeps the partial result."
         ),
     )
+    parser.add_argument(
+        "--allow-revised-macro",
+        action="store_true",
+        help=(
+            "HOLD_OUT and FULL exit when ALFRED vintages are unavailable, "
+            "so CPIAUCSL, M2SL, and INDPRO are not filled from revised FRED. "
+            "Pass this to run that fallback on purpose. summary.json records "
+            "macro_vintage_source=revised_fallback."
+        ),
+    )
     args = parser.parse_args()
 
     period_id, start, end, step, tune = resolve_period(
@@ -621,6 +678,7 @@ def main() -> None:
         cost_sensitivity=bool(args.cost_sensitivity),
         artifact_dir=args.artifact_dir,
         fail_on_error=args.fail_on_error,
+        allow_revised_macro=bool(args.allow_revised_macro),
     )
 
 

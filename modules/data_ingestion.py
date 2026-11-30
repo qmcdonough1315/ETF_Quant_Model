@@ -21,6 +21,16 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 FACTORS_CACHE_PATH = os.path.join(CACHE_DIR, "fama_french_factors.csv")
 MACRO_CACHE_PATH = os.path.join(CACHE_DIR, "macro_indicators.csv")
 MACRO_VINTAGES_CACHE_PATH = os.path.join(CACHE_DIR, "macro_vintages.csv")
+MACRO_VINTAGE_SOURCE_LIVE = "alfred_live"
+MACRO_VINTAGE_SOURCE_CACHE = "alfred_cache"
+MACRO_VINTAGE_SOURCE_REVISED = "revised_fallback"
+MACRO_VINTAGE_SOURCES = frozenset(
+    {
+        MACRO_VINTAGE_SOURCE_LIVE,
+        MACRO_VINTAGE_SOURCE_CACHE,
+        MACRO_VINTAGE_SOURCE_REVISED,
+    }
+)
 FRED_SERIES_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
 VINTAGE_COLUMNS = ["series_id", "date", "realtime_start", "realtime_end", "value"]
 
@@ -597,13 +607,47 @@ def _download_macro_vintages(api_key: str, start_date: str) -> pd.DataFrame:
     return _normalize_vintage_frame(pd.concat(frames, ignore_index=True))
 
 
+def macro_vintage_source(frame: pd.DataFrame | None) -> str:
+    """`alfred_live`, `alfred_cache`, or `revised_fallback` from `fetch_macro_vintages`.
+
+    The label is stored on `frame.attrs["macro_vintage_source"]`. An empty or
+    untagged frame is `revised_fallback`: the caller would be copying revised
+    FRED values. A non-empty frame without the attribute is treated as a cache.
+    """
+    if frame is not None:
+        tagged = frame.attrs.get("macro_vintage_source")
+        if tagged in MACRO_VINTAGE_SOURCES:
+            return str(tagged)
+    if frame is None or len(frame) == 0:
+        return MACRO_VINTAGE_SOURCE_REVISED
+    return MACRO_VINTAGE_SOURCE_CACHE
+
+
+def _tag_macro_vintage_source(frame: pd.DataFrame, source: str) -> pd.DataFrame:
+    if source not in MACRO_VINTAGE_SOURCES:
+        raise ValueError(
+            f"macro vintage source must be one of {sorted(MACRO_VINTAGE_SOURCES)}"
+        )
+    frame.attrs["macro_vintage_source"] = source
+    return frame
+
+
+def _source_for_vintage_frame(frame: pd.DataFrame, *, downloaded: bool) -> str:
+    if frame is None or frame.empty:
+        return MACRO_VINTAGE_SOURCE_REVISED
+    if downloaded:
+        return MACRO_VINTAGE_SOURCE_LIVE
+    return MACRO_VINTAGE_SOURCE_CACHE
+
+
 def _warn_vintage_fallback(path: str, reason: str, cached: pd.DataFrame) -> None:
     if cached.empty:
         print(
             f"WARNING: {reason}. ALFRED vintage download was skipped and {path} "
-            "is missing or empty. Walk-forward backtests will use revised FRED "
-            "values for CPIAUCSL, M2SL, and INDPRO, so later revisions stay visible. "
-            "Set FRED_API_KEY to cache first-release and revised prints."
+            "is missing or empty. CPIAUCSL, M2SL, and INDPRO would use revised "
+            "FRED values, so a revision published later stays visible. "
+            "HOLD_OUT and FULL walk-forwards exit unless --allow-revised-macro "
+            "is passed. Set FRED_API_KEY to cache first-release and revised prints."
         )
         return
     print(
@@ -633,13 +677,20 @@ def fetch_macro_vintages(
 
     If the key is absent or the download fails, return the on-disk cache when
     it exists; otherwise return an empty frame and print a warning.
+
+    The returned frame's `attrs["macro_vintage_source"]` is `alfred_live` after
+    a non-empty download, `alfred_cache` when a non-empty cache is used, or
+    `revised_fallback` when the caller would have to use revised FRED values.
+    `macro_asof` still warns on an empty frame for other callers.
     """
     path = os.fspath(cache_path) if cache_path is not None else MACRO_VINTAGES_CACHE_PATH
     key = _resolve_fred_api_key(api_key)
     if not key:
         cached = load_macro_vintages(path, start_date=start_date)
         _warn_vintage_fallback(path, "FRED_API_KEY is not set", cached)
-        return cached
+        return _tag_macro_vintage_source(
+            cached, _source_for_vintage_frame(cached, downloaded=False)
+        )
 
     print("📥 Fetching ALFRED vintages for CPIAUCSL, M2SL, INDPRO...")
     try:
@@ -648,19 +699,26 @@ def fetch_macro_vintages(
         print(f"WARNING: ALFRED vintage download failed ({_redact_secret(exc, key)}).")
         cached = load_macro_vintages(path, start_date=start_date)
         _warn_vintage_fallback(path, "ALFRED vintage download failed", cached)
-        return cached
+        return _tag_macro_vintage_source(
+            cached, _source_for_vintage_frame(cached, downloaded=False)
+        )
 
     if frame.empty:
         cached = load_macro_vintages(path, start_date=start_date)
         _warn_vintage_fallback(path, "ALFRED returned no vintage observations", cached)
-        return cached
+        return _tag_macro_vintage_source(
+            cached, _source_for_vintage_frame(cached, downloaded=False)
+        )
 
     _save_macro_vintages(frame, path)
     print(
         f"  • Wrote ALFRED vintage cache → {path} ({len(frame)} prints, "
         f"{frame['date'].min().date()} to {frame['date'].max().date()})"
     )
-    return _filter_vintage_start(frame, start_date)
+    returned = _filter_vintage_start(frame, start_date)
+    return _tag_macro_vintage_source(
+        returned, _source_for_vintage_frame(returned, downloaded=True)
+    )
 
 
 def fetch_all_data(tickers, start_date="1996-01-01", use_cache=True):

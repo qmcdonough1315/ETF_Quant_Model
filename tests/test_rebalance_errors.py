@@ -175,12 +175,31 @@ def test_empty_score_is_cash_not_an_error_window(monkeypatch):
     assert history["Error"].eq("").all()
 
 
+def _alfred_cache_frame() -> pd.DataFrame:
+    """Non-empty vintages so HOLD_OUT / FULL still exercise fail-on-error."""
+    frame = pd.DataFrame(
+        {
+            "series_id": ["CPIAUCSL"],
+            "date": [pd.Timestamp("2019-12-01")],
+            "realtime_start": [pd.Timestamp("2020-01-14")],
+            "realtime_end": ["9999-12-31"],
+            "value": [100.0],
+        }
+    )
+    frame.attrs["macro_vintage_source"] = "alfred_cache"
+    return frame
+
+
 def _run_walkforward(monkeypatch, *, period_id: str, fail_on_error=_MISSING):
     calls, fake_score = _score_that_fails_once()
     _patch_models(monkeypatch, "run_walkforward_backtest", score=fake_score)
     monkeypatch.setattr(
         "run_walkforward_backtest.fetch_all_data",
         lambda *_a, **_k: _panel(),
+    )
+    monkeypatch.setattr(
+        "run_walkforward_backtest.fetch_macro_vintages",
+        lambda *_a, **_k: _alfred_cache_frame(),
     )
     kwargs = dict(
         start_date="2020-01-31",

@@ -322,7 +322,7 @@ PYTHONPATH=. python3 scripts/run_walkforward_period_pack.py --smoke --skip-optio
 # Options sleeve research backtest (real IV history only)
 PYTHONPATH=. python3 run_options_sleeve_backtest.py --from-supabase
 
-# IV refresh / coverage (Wave E) — also weekday open/noon via .github/workflows/iv_refresh.yml
+# IV refresh / coverage (Wave E) — also weekday evening via .github/workflows/iv_refresh.yml (03:30 UTC)
 PYTHONPATH=. python3 scripts/refresh_option_iv_history.py --days 5
 PYTHONPATH=. python3 scripts/report_iv_coverage.py
 

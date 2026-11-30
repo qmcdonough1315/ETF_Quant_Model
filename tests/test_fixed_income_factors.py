@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -40,6 +41,43 @@ def test_fixed_income_factors_default_off():
     assert config.BOND_FACTORS == ["Mkt_RF", "TERM", "DEF"]
     assert factors_for_ticker("BND") == list(config.TARGET_FACTORS)
     assert factors_for_ticker("GLD") == list(config.TARGET_FACTORS)
+
+
+# Sharpe from the checked-in HOLD_OUT pair. A later regen must keep these
+# numbers and the non-compliance label, or this test fails.
+_HOLD_OUT_CARD = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "research_card"
+    / "fixed_income_factors_holdout"
+    / "summary.json"
+)
+_OFF_SHARPE = 1.8897708826847803
+_ON_SHARPE = 1.868705485573582
+
+
+def test_checked_in_holdout_card_is_labeled_noncompliant():
+    payload = json.loads(_HOLD_OUT_CARD.read_text(encoding="utf-8"))
+    assert payload["compliant"] is False
+    assert payload["noncompliant_reasons"] == [
+        "revised_macro_fallback",
+        "survivorship_incomplete",
+    ]
+    note = payload["compliance_note"]
+    assert "--allow-revised-macro" in note
+    assert "CPIAUCSL" in note and "M2SL" in note and "INDPRO" in note
+    assert "survivorship_complete" in note
+    assert "FIXED_INCOME_FACTORS" in note
+    assert "headline HOLD_OUT" in note
+    assert payload["allow_revised_macro"] is True
+    for side in ("off", "on"):
+        assert payload[side]["macro_vintage_source"] == "revised_fallback"
+        assert payload[side]["survivorship_complete"] is False
+    assert payload["off"]["etf"]["sharpe"] == _OFF_SHARPE
+    assert payload["on"]["etf"]["sharpe"] == _ON_SHARPE
+    assert payload["comparison"]["sharpe"]["off"] == _OFF_SHARPE
+    assert payload["comparison"]["sharpe"]["on"] == _ON_SHARPE
+    assert config.FIXED_INCOME_FACTORS is False
 
 
 def test_bond_series_are_not_universe_etfs():

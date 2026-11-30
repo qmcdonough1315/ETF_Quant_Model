@@ -13,12 +13,24 @@ When FRED_API_KEY is set, run_bootstrap passes the DTB3 rate map and each
 ticker's trailing twelve-month dividend yield through to pick_atm_iv_for_day.
 When the key is missing, the job warns and keeps r=0 and q=0.
 
+``--days-from-gaps`` fetches that CSV in one process: one Databento client,
+one upfront estimate, and ``--budget`` applied across every day. Days already
+present in ``--skip-existing`` with a non-null atm_iv are not requested.
+The gaps file may be ``ticker,day,reason`` or ``symbol,date``. Fetch order is
+the file order. Results still merge on (as_of_date, ticker) unless
+``--overwrite``.
+
 Example:
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --cost-only
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --tickers SPY --start 2024-01-01 --end 2024-01-31
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py \\
     --tickers SPY,QQQ,IWM --start 2019-11-10 --end 2026-11-20 \\
     --budget 125 --backwards
+  PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py \\
+    --days-from-gaps data/option_iv_history/atm_iv_databento.gaps.csv \\
+    --skip-existing data/option_iv_history/atm_iv_databento.csv \\
+    --artifact data/option_iv_history/atm_iv_databento.csv \\
+    --budget 125
 """
 
 from __future__ import annotations
@@ -36,7 +48,9 @@ from modules.databento_iv_bootstrap import (
     DEFAULT_BUDGET_USD,
     DEFAULT_END,
     DEFAULT_START,
+    estimate_explicit_eod_usd,
     latest_weekday,
+    resolve_explicit_pairs,
     run_bootstrap,
     run_cost_estimate,
 )
@@ -93,6 +107,26 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--days-from-gaps",
+        type=Path,
+        default=None,
+        help=(
+            "CSV of ticker/day pairs to fetch in this process, in file order. "
+            "Accepts ticker,day[,reason] or symbol,date. --start/--end do not "
+            "choose the days, and --backwards does not reverse the file. "
+            "One client, one upfront estimate, --budget across the whole run."
+        ),
+    )
+    parser.add_argument(
+        "--skip-existing",
+        type=Path,
+        default=None,
+        help=(
+            "IV artifact to consult before estimating or downloading. Drop any "
+            "(ticker, as_of_date) that already has a non-null atm_iv."
+        ),
+    )
+    parser.add_argument(
         "--upsert",
         action="store_true",
         help="Upsert into Supabase option_iv_history when credentials exist",
@@ -102,6 +136,16 @@ def main() -> None:
     end = args.end
     if end is None:
         end = latest_weekday() if args.backwards else DEFAULT_END
+
+    if args.cost_only and args.days_from_gaps is not None:
+        pairs, dropped = resolve_explicit_pairs(args.days_from_gaps, args.skip_existing)
+        est = estimate_explicit_eod_usd(len(pairs))
+        print(
+            f"[databento-iv] {len(pairs)} ticker-days "
+            f"({dropped} already had atm_iv); "
+            f"upfront EOD estimate ${est:.2f} (budget ${float(args.budget):.2f})"
+        )
+        return
 
     if args.cost_only:
         run_cost_estimate(
@@ -122,6 +166,8 @@ def main() -> None:
         force=bool(args.force),
         backwards=bool(args.backwards),
         overwrite=bool(args.overwrite),
+        days_from_gaps=args.days_from_gaps,
+        skip_existing=args.skip_existing,
     )
 
 

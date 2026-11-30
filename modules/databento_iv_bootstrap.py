@@ -56,8 +56,14 @@ EOD_END_ET = time(16, 0)
 SESSION_READY_ET = time(16, 15)
 # Preflight get_cost is retried, then the backwards run stops. Skipping the
 # day would leave a silent hole between newer and older history.
+# Forward mode uses the same retry helper and records the day in the gaps file
+# instead of stopping, so one bad session does not drop the rest of the run.
 COST_ATTEMPTS = 3
 COST_BACKOFF_BASE_SEC = 1.0
+REASON_NO_TRADES = "no trades"
+REASON_NO_STRIKES = "no strikes near spot"
+REASON_SPOT_MISSING = "spot missing"
+REASON_API_ERROR = "API error"
 
 # Approximate pay-as-you-go $/GB (OPRA). Used only for offline heuristics.
 SCHEMA_USD_PER_GB = {
@@ -186,10 +192,11 @@ def get_cost_usd(
     end: datetime | date | str,
     stype_in: str = "parent",
     api_key: Optional[str] = None,
+    client: Any = None,
 ) -> float:
-    client = _client(api_key)
+    historical = client if client is not None else _client(api_key)
     return float(
-        client.metadata.get_cost(
+        historical.metadata.get_cost(
             dataset=DATASET,
             schema=schema,
             symbols=symbols,
@@ -211,6 +218,7 @@ def get_cost_usd_retrying(
     attempts: int = COST_ATTEMPTS,
     sleep: Optional[Callable[[float], None]] = None,
     backoff_base: float = COST_BACKOFF_BASE_SEC,
+    client: Any = None,
 ) -> float:
     """Call :func:`get_cost_usd`, retrying with exponential backoff.
 
@@ -218,9 +226,14 @@ def get_cost_usd_retrying(
     (1s, then 2s, by default) and tries again, up to ``attempts`` calls.
     ``sleep`` is injectable so tests can record the delays without waiting.
     The last exception is re-raised when every attempt fails.
+
+    ``client`` is the shared Historical client for this process. It is forwarded
+    only when set, so callers that patch :func:`get_cost_usd` keep the same
+    keyword signature they already have.
     """
     sleeper = sleep or time_mod.sleep
     last_exc: Optional[BaseException] = None
+    extra: dict[str, Any] = {"client": client} if client is not None else {}
     for attempt in range(1, attempts + 1):
         try:
             return get_cost_usd(
@@ -230,6 +243,7 @@ def get_cost_usd_retrying(
                 end=end,
                 stype_in=stype_in,
                 api_key=api_key,
+                **extra,
             )
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
@@ -285,6 +299,7 @@ def estimate_cost_report(
     budget_usd: float = DEFAULT_BUDGET_USD,
     sample_week_start: Optional[date] = None,
     api_key: Optional[str] = None,
+    client: Any = None,
 ) -> dict[str, Any]:
     """
     Build a cost matrix: EOD CBBO-1m vs full-session CBBO-1m vs definition.
@@ -317,11 +332,22 @@ def estimate_cost_report(
             rth_end = datetime.combine(probe_day, time(16, 0), tzinfo=ET)
             eod_start, eod_end = eod_window_bounds(probe_day)
             sym = [parent_symbol(tickers_t[0])]
+            cost_extra = {"client": client} if client is not None else {}
             cost_full = get_cost_usd(
-                schema="cbbo-1m", symbols=sym, start=rth_start, end=rth_end, api_key=key
+                schema="cbbo-1m",
+                symbols=sym,
+                start=rth_start,
+                end=rth_end,
+                api_key=key,
+                **cost_extra,
             )
             cost_eod = get_cost_usd(
-                schema="cbbo-1m", symbols=sym, start=eod_start, end=eod_end, api_key=key
+                schema="cbbo-1m",
+                symbols=sym,
+                start=eod_start,
+                end=eod_end,
+                api_key=key,
+                **cost_extra,
             )
             rate = SCHEMA_USD_PER_GB["cbbo-1m"]
             gb_eod = cost_eod / rate if rate else None
@@ -648,10 +674,11 @@ def download_eod_cbbo_day(
     day: date,
     *,
     api_key: Optional[str] = None,
+    client: Any = None,
 ) -> pd.DataFrame:
-    client = _client(api_key)
+    historical = client if client is not None else _client(api_key)
     start, end = eod_window_bounds(day)
-    data = client.timeseries.get_range(
+    data = historical.timeseries.get_range(
         dataset=DATASET,
         schema="cbbo-1m",
         stype_in="parent",
@@ -662,6 +689,26 @@ def download_eod_cbbo_day(
     return data.to_df()
 
 
+def _quotes_missing(cbbo: Any, opt_day: pd.DataFrame) -> bool:
+    """True when the EOD window produced no parsable option quotes."""
+    if cbbo is None or not isinstance(cbbo, pd.DataFrame) or cbbo.empty:
+        return True
+    return opt_day is None or opt_day.empty
+
+
+def _note_reason(reason_out: Optional[list[str]], reason: str) -> None:
+    if reason_out is not None:
+        reason_out.append(reason)
+
+
+def api_error_reason(exc: BaseException) -> str:
+    """Gap reason for a Databento or download failure."""
+    detail = str(exc).strip()
+    if not detail:
+        return REASON_API_ERROR
+    return f"{REASON_API_ERROR}: {detail}"
+
+
 def _atm_row_for_day(
     ticker: str,
     day: date,
@@ -670,9 +717,14 @@ def _atm_row_for_day(
     api_key: Optional[str] = None,
     rate_by_date: Optional[dict[date, float]] = None,
     dividend_yield: DividendYield = 0.0,
+    reason_out: Optional[list[str]] = None,
+    client: Any = None,
 ) -> Optional[AtmIvRow]:
-    cbbo = download_eod_cbbo_day(ticker, day, api_key=api_key)
+    cbbo = download_eod_cbbo_day(ticker, day, api_key=api_key, client=client)
     opt_day = cbbo_df_to_option_day(cbbo)
+    if _quotes_missing(cbbo, opt_day):
+        _note_reason(reason_out, REASON_NO_TRADES)
+        return None
     q = resolve_dividend_yield(ticker, day, dividend_yield)
     picked = pick_atm_iv_for_day(
         opt_day,
@@ -682,6 +734,7 @@ def _atm_row_for_day(
         rate_by_date=rate_by_date,
     )
     if picked is None:
+        _note_reason(reason_out, REASON_NO_STRIKES)
         return None
     return stamp_atm_row(picked, ticker, source=SOURCE)
 
@@ -692,19 +745,26 @@ def _charge_day_cost(
     budget_remaining: list[float],
     *,
     api_key: Optional[str] = None,
+    sleep: Optional[Callable[[float], None]] = None,
+    client: Any = None,
 ) -> bool:
     """
     Reserve get_cost for one EOD window against budget_remaining.
 
-    Returns False if the day cannot fit (and does not charge).
+    Uses :func:`get_cost_usd_retrying`, the same helper as the backwards path.
+    Returns False if the day cannot fit (and does not charge). A raised
+    get_cost error is left to the caller, which records an API-error gap.
     """
     s, e = eod_window_bounds(day)
-    day_cost = get_cost_usd(
+    extra = {"client": client} if client is not None else {}
+    day_cost = get_cost_usd_retrying(
         schema="cbbo-1m",
         symbols=[parent_symbol(ticker)],
         start=s,
         end=e,
         api_key=api_key,
+        sleep=sleep,
+        **extra,
     )
     if day_cost > budget_remaining[0]:
         print(
@@ -714,6 +774,72 @@ def _charge_day_cost(
         return False
     budget_remaining[0] -= day_cost
     return True
+
+
+def _gap(ticker: str, day: date, reason: str) -> dict[str, str]:
+    return {"ticker": ticker, "day": day.isoformat(), "reason": reason}
+
+
+def _pull_forward_day(
+    ticker: str,
+    day: date,
+    spot: Optional[float],
+    *,
+    budget_remaining: Optional[list[float]],
+    api_key: Optional[str],
+    sleep: Optional[Callable[[float], None]],
+    client: Any,
+    rate_by_date: Optional[dict[date, float]],
+    dividend_yield: DividendYield,
+    gaps: list[dict[str, str]],
+) -> tuple[Optional[AtmIvRow], bool]:
+    """Fetch one forward-mode day.
+
+    Returns ``(row, stop)``. ``stop`` is True when the next ``get_cost`` does
+    not fit in the budget; that day is not a gap and the run should halt.
+    Spot missing, an empty chain, and API errors are appended to ``gaps`` and
+    do not stop the rest of the run. Holidays still never reach ``get_cost``.
+    """
+    if spot is None:
+        print(f"[databento-iv] {ticker} {day} gap: {REASON_SPOT_MISSING}")
+        gaps.append(_gap(ticker, day, REASON_SPOT_MISSING))
+        return None, False
+    try:
+        if budget_remaining is not None and not _charge_day_cost(
+            ticker,
+            day,
+            budget_remaining,
+            api_key=api_key,
+            sleep=sleep,
+            client=client,
+        ):
+            return None, True
+        reasons: list[str] = []
+        row = _atm_row_for_day(
+            ticker,
+            day,
+            spot,
+            api_key=api_key,
+            rate_by_date=rate_by_date,
+            dividend_yield=dividend_yield,
+            reason_out=reasons,
+            client=client,
+        )
+    except Exception as exc:  # noqa: BLE001
+        reason = api_error_reason(exc)
+        print(f"[databento-iv] {ticker} {day} failed: {exc}")
+        gaps.append(_gap(ticker, day, reason))
+        # A missing key fails every later day the same way. Stop instead of
+        # sleeping through the rest of the calendar.
+        if "DATABENTO_API_KEY is not set" in str(exc):
+            return None, True
+        return None, False
+    if row is None:
+        reason = reasons[-1] if reasons else REASON_NO_STRIKES
+        print(f"[databento-iv] {ticker} {day} gap: {reason}")
+        gaps.append(_gap(ticker, day, reason))
+        return None, False
+    return row, False
 
 
 def bootstrap_symbol_eod(
@@ -726,44 +852,62 @@ def bootstrap_symbol_eod(
     pause_every: int = 20,
     rate_by_date: Optional[dict[date, float]] = None,
     dividend_yield: DividendYield = 0.0,
+    sleep: Optional[Callable[[float], None]] = None,
+    client: Any = None,
+    gaps: Optional[list[dict[str, str]]] = None,
+    checkpoint_path: Optional[Path] = None,
+    skip_keys: Optional[set[tuple[str, str]]] = None,
+    halt: Optional[list[bool]] = None,
 ) -> list[AtmIvRow]:
     """
     Download EOD CBBO windows day-by-day (oldest→newest) and reduce to ATM IV.
 
     budget_remaining: optional single-element list mutated as costs accrue
     (stop when exhausted). Weekdays with no spot (market holidays) are skipped
-    before ``get_cost_usd``.
+    before ``get_cost``. Each get_cost is retried like the backwards path.
+
+    Failed and empty days are appended to ``gaps`` (or a local list) with a
+    reason: no trades, no strikes near spot, spot missing, or API error.
+    When ``checkpoint_path`` is set and any gaps were recorded, they are
+    written to ``<artifact>.gaps.csv``. ``halt`` receives True when the budget
+    stops the ticker so the caller can skip the remaining names.
     """
     ticker = ticker.upper()
     spots = spot_from_yfinance(ticker, start, end)
     rows: list[AtmIvRow] = []
+    gap_rows = gaps if gaps is not None else []
     days = trading_days(start, end)
     for i, day in enumerate(days, 1):
+        if skip_keys is not None and (ticker, day.isoformat()) in skip_keys:
+            continue
         if budget_remaining is not None and budget_remaining[0] <= 0:
             print(f"[databento-iv] budget exhausted before {ticker} {day}")
+            if halt is not None:
+                halt.append(True)
             break
         spot = spot_on_day(spots, day)
-        if spot is None:
-            continue
-        try:
-            if budget_remaining is not None and not _charge_day_cost(
-                ticker, day, budget_remaining, api_key=api_key
-            ):
-                break
-            row = _atm_row_for_day(
-                ticker,
-                day,
-                spot,
-                api_key=api_key,
-                rate_by_date=rate_by_date,
-                dividend_yield=dividend_yield,
-            )
-            if row is not None:
-                rows.append(row)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[databento-iv] {ticker} {day} failed: {exc}")
+        row, stop = _pull_forward_day(
+            ticker,
+            day,
+            spot,
+            budget_remaining=budget_remaining,
+            api_key=api_key,
+            sleep=sleep,
+            client=client,
+            rate_by_date=rate_by_date,
+            dividend_yield=dividend_yield,
+            gaps=gap_rows,
+        )
+        if stop:
+            if halt is not None:
+                halt.append(True)
+            break
+        if row is not None:
+            rows.append(row)
         if pause_every and i % pause_every == 0:
             print(f"[databento-iv] {ticker}: {i}/{len(days)} days, {len(rows)} IV rows")
+            write_gaps_file(checkpoint_path, gap_rows)
+    write_gaps_file(checkpoint_path, gap_rows)
     return rows
 
 
@@ -775,12 +919,183 @@ def gaps_csv_path(artifact: Path) -> Path:
     return artifact.with_name(f"{artifact.stem}.gaps.csv")
 
 
+def write_gaps_file(artifact: Optional[Path], gaps: list[dict[str, str]]) -> Optional[Path]:
+    """Write ``ticker,day,reason`` rows beside ``artifact``. No-op when empty."""
+    if artifact is None or not gaps:
+        return None
+    path = gaps_csv_path(artifact)
+    write_artifact(pd.DataFrame(gaps, columns=["ticker", "day", "reason"]), path)
+    return path
+
+
 def read_artifact(path: Path) -> pd.DataFrame:
     if not path.exists() or path.stat().st_size == 0:
         return pd.DataFrame()
     if path.suffix.lower() == ".parquet":
         return pd.read_parquet(path)
     return pd.read_csv(path)
+
+
+def _parse_ticker(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if not text or text.lower() == "nan":
+        return None
+    return text
+
+
+def _parse_day(value: Any) -> Optional[date]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text or text.lower() == "nan":
+        return None
+    parsed = pd.to_datetime(text, errors="coerce")
+    if pd.isna(parsed):
+        return None
+    return parsed.date()
+
+
+def _atm_iv_filled(value: Any) -> bool:
+    """True when an artifact cell is a real IV, including 0."""
+    if value is None:
+        return False
+    try:
+        if pd.isna(value):
+            return False
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() == "nan":
+            return False
+        try:
+            value = float(text)
+        except ValueError:
+            return False
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return number == number and number not in (float("inf"), float("-inf"))
+
+
+def read_gap_requests(path: Path) -> list[tuple[str, date]]:
+    """Ticker-days to fetch, in file order, duplicates removed.
+
+    Accepts the gaps sidecar (``ticker,day,reason``) and a ``symbol,date``
+    file. When both pairs of columns are present, a row uses ``ticker`` and
+    ``day`` when those cells are filled, and falls back to ``symbol`` and
+    ``date`` otherwise.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"gaps file not found: {path}")
+    try:
+        frame = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    except pd.errors.EmptyDataError:
+        return []
+    if frame.empty and len(frame.columns) == 0:
+        return []
+    cols = {str(col).strip().lower(): col for col in frame.columns}
+    has_ticker_day = "ticker" in cols and "day" in cols
+    has_symbol_date = "symbol" in cols and "date" in cols
+    if not has_ticker_day and not has_symbol_date:
+        raise SystemExit(
+            f"{path} must include ticker and day, or symbol and date "
+            f"(columns: {list(frame.columns)})"
+        )
+
+    def _raw(row: pd.Series, name: str) -> str:
+        if name not in cols:
+            return ""
+        return row[cols[name]]
+
+    out: list[tuple[str, date]] = []
+    seen: set[tuple[str, str]] = set()
+    for _, row in frame.iterrows():
+        ticker = _parse_ticker(_raw(row, "ticker")) if has_ticker_day else None
+        day = _parse_day(_raw(row, "day")) if has_ticker_day else None
+        if (ticker is None or day is None) and has_symbol_date:
+            if ticker is None:
+                ticker = _parse_ticker(_raw(row, "symbol"))
+            if day is None:
+                day = _parse_day(_raw(row, "date"))
+        if ticker is None or day is None:
+            continue
+        key = (ticker, day.isoformat())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((ticker, day))
+    if not out and len(frame.index) > 0:
+        raise SystemExit(f"{path} has no ticker/day rows")
+    return out
+
+
+def filled_atm_keys(path: Path) -> set[tuple[str, str]]:
+    """``(ticker, YYYY-MM-DD)`` pairs whose ``atm_iv`` is already non-null."""
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"skip-existing artifact not found: {path}")
+    frame = read_artifact(path)
+    if frame.empty and len(frame.columns) == 0:
+        return set()
+    missing = [col for col in ("as_of_date", "ticker", "atm_iv") if col not in frame.columns]
+    if missing:
+        raise SystemExit(
+            f"{path} is missing {missing}; need as_of_date, ticker, and atm_iv"
+        )
+    keys: set[tuple[str, str]] = set()
+    for _, row in frame.iterrows():
+        if not _atm_iv_filled(row["atm_iv"]):
+            continue
+        ticker = _parse_ticker(row["ticker"])
+        day = _parse_day(row["as_of_date"])
+        if ticker is None or day is None:
+            continue
+        keys.add((ticker, day.isoformat()))
+    return keys
+
+
+def resolve_explicit_pairs(
+    days_from_gaps: Path,
+    skip_existing: Optional[Path] = None,
+) -> tuple[list[tuple[str, date]], int]:
+    """Pairs to fetch, and how many filled keys ``skip_existing`` removed."""
+    pairs = read_gap_requests(days_from_gaps)
+    if skip_existing is None:
+        return pairs, 0
+    filled = filled_atm_keys(skip_existing)
+    kept = [(ticker, day) for ticker, day in pairs if (ticker, day.isoformat()) not in filled]
+    return kept, len(pairs) - len(kept)
+
+
+def estimate_explicit_eod_usd(n_pairs: int) -> float:
+    """Heuristic EOD cbbo-1m cost for ``n_pairs`` ticker-days.
+
+    Scales one weekday of one ticker. A sparse gaps file is not priced as the
+    calendar span from its first day to its last.
+    """
+    if n_pairs <= 0:
+        return 0.0
+    one = heuristic_eod_cbbo_cost(("SPY",), date(2024, 1, 2), date(2024, 1, 2))
+    return float(one) * int(n_pairs)
+
+
+def _resolve_client(client: Any = None, api_key: Optional[str] = None) -> Any:
+    """Return the one Historical client for this process, or None without a key."""
+    if client is not None:
+        return client
+    key = api_key if api_key is not None else os.environ.get("DATABENTO_API_KEY")
+    if not key:
+        return None
+    return _client(key)
 
 
 def merge_artifact_frames(existing: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
@@ -834,6 +1149,8 @@ def bootstrap_eod_backwards(
     sleep: Optional[Callable[[float], None]] = None,
     rate_by_date: Optional[dict[date, float]] = None,
     dividend_yield: DividendYield = 0.0,
+    client: Any = None,
+    skip_keys: Optional[set[tuple[str, str]]] = None,
 ) -> list[AtmIvRow]:
     """
     Fill EOD ATM IV newest→oldest, day-major across tickers.
@@ -881,12 +1198,7 @@ def bootstrap_eod_backwards(
         )
 
     def _write_gaps() -> None:
-        if checkpoint_path is None or not gaps:
-            return
-        write_artifact(
-            pd.DataFrame(gaps, columns=["ticker", "day", "reason"]),
-            gaps_csv_path(checkpoint_path),
-        )
+        write_gaps_file(checkpoint_path, gaps)
 
     for i, day in enumerate(days, 1):
         if budget_remaining is not None and budget_remaining[0] <= 0:
@@ -894,11 +1206,18 @@ def bootstrap_eod_backwards(
             break
         # Holidays have no spot. Skip them before get_cost (trading_days is weekdays only).
         day_tickers = tickers_with_spot(day, tickers_t, spots_by_ticker)
+        if skip_keys:
+            day_tickers = [
+                ticker
+                for ticker in day_tickers
+                if (ticker, day.isoformat()) not in skip_keys
+            ]
         if not day_tickers:
             continue
         if budget_remaining is not None:
             # Preflight full-day cost so we don't keep a partial oldest day.
             day_costs: dict[str, float] = {}
+            cost_extra = {"client": client} if client is not None else {}
             try:
                 for ticker in day_tickers:
                     s, e = eod_window_bounds(day)
@@ -909,6 +1228,7 @@ def bootstrap_eod_backwards(
                         end=e,
                         api_key=api_key,
                         sleep=sleep,
+                        **cost_extra,
                     )
             except Exception as exc:  # noqa: BLE001
                 # Do not continue into older days — that would skip a hole.
@@ -938,6 +1258,7 @@ def bootstrap_eod_backwards(
                     api_key=api_key,
                     rate_by_date=rate_by_date,
                     dividend_yield=dividend_yield,
+                    client=client,
                 )
             except Exception as exc:  # noqa: BLE001
                 print(f"[databento-iv] {ticker} {day} failed: {exc}")
@@ -1010,6 +1331,121 @@ def run_cost_estimate(
     return report
 
 
+def bootstrap_eod_pairs(
+    pairs: Iterable[tuple[str, date]],
+    *,
+    api_key: Optional[str] = None,
+    budget_remaining: Optional[list[float]] = None,
+    pause_every: int = 20,
+    checkpoint_path: Optional[Path] = None,
+    overwrite: bool = False,
+    sleep: Optional[Callable[[float], None]] = None,
+    client: Any = None,
+    rate_by_date: Optional[dict[date, float]] = None,
+    dividend_yield: DividendYield = 0.0,
+) -> list[AtmIvRow]:
+    """Fetch an explicit list of (ticker, day) pairs in one pass.
+
+    File order is fetch order. One ``client`` is reused for every get_cost and
+    download. The budget is one running total: the first day that does not fit
+    stops the run, and later pairs are left for a resume. Per-day failures are
+    written to ``<artifact>.gaps.csv`` and do not stop the other days.
+
+    Merge rules match the backwards fill: an existing artifact is kept unless
+    ``overwrite`` is set, and duplicate ``(as_of_date, ticker)`` keys keep the
+    row from this run.
+    """
+    pair_list = [(str(ticker).upper(), day) for ticker, day in pairs]
+    by_ticker: dict[str, list[date]] = {}
+    for ticker, day in pair_list:
+        by_ticker.setdefault(ticker, []).append(day)
+    spots_by_ticker = {
+        ticker: spot_from_yfinance(ticker, min(days), max(days))
+        for ticker, days in by_ticker.items()
+    }
+    rows: list[AtmIvRow] = []
+    gaps: list[dict[str, str]] = []
+    prior: Optional[pd.DataFrame] = None
+    if checkpoint_path is not None and not overwrite and checkpoint_path.exists():
+        prior = read_artifact(checkpoint_path)
+    merge_base: Optional[pd.DataFrame] = None
+    if not overwrite:
+        merge_base = prior if prior is not None else pd.DataFrame()
+
+    def _write_checkpoint() -> None:
+        if checkpoint_path is None or not rows:
+            return
+        write_merged_artifact(
+            rows_to_frame(rows),
+            checkpoint_path,
+            overwrite=overwrite,
+            existing=merge_base,
+        )
+
+    for i, (ticker, day) in enumerate(pair_list, 1):
+        if budget_remaining is not None and budget_remaining[0] <= 0:
+            print(f"[databento-iv] budget exhausted before {ticker} {day}")
+            break
+        spot = spot_on_day(spots_by_ticker.get(ticker) or {}, day)
+        row, stop = _pull_forward_day(
+            ticker,
+            day,
+            spot,
+            budget_remaining=budget_remaining,
+            api_key=api_key,
+            sleep=sleep,
+            client=client,
+            rate_by_date=rate_by_date,
+            dividend_yield=dividend_yield,
+            gaps=gaps,
+        )
+        if stop:
+            break
+        if row is not None:
+            rows.append(row)
+        if pause_every and i % pause_every == 0:
+            left = (
+                f"${budget_remaining[0]:.2f}"
+                if budget_remaining is not None
+                else "n/a"
+            )
+            print(
+                f"[databento-iv] explicit: {i}/{len(pair_list)} ticker-days, "
+                f"{len(rows)} IV rows, {len(gaps)} gaps, budget left {left}"
+            )
+            _write_checkpoint()
+            write_gaps_file(checkpoint_path, gaps)
+    _write_checkpoint()
+    written = write_gaps_file(checkpoint_path, gaps)
+    if written is not None:
+        print(f"[databento-iv] wrote {len(gaps)} gaps → {written}")
+    return rows
+
+
+def _finish_bootstrap(
+    all_rows: list[AtmIvRow],
+    out: Path,
+    *,
+    overwrite: bool,
+    budget_left: float,
+    upsert: bool,
+) -> pd.DataFrame:
+    df = rows_to_frame(all_rows)
+    # Ensure source column is databento on rows from this run. A merge keeps
+    # the source already stored on rows this run did not touch.
+    if not df.empty:
+        df["source"] = SOURCE
+    write_merged_artifact(df, out, overwrite=overwrite)
+    print(
+        f"[databento-iv] wrote {len(df)} rows from this run → {out} "
+        f"(budget left ${budget_left:.2f})"
+    )
+    if upsert and not df.empty:
+        n = upsert_frame_or_raise(df, log_prefix="[databento-iv]")
+        print(f"[databento-iv] upserted {n} rows to Supabase option_iv_history")
+    return df
+
+
 def run_bootstrap(
     tickers: Iterable[str] = PHASE1_OPTIONABLE_ETFS,
     *,
@@ -1021,9 +1457,78 @@ def run_bootstrap(
     force: bool = False,
     backwards: bool = False,
     overwrite: bool = False,
+    days_from_gaps: Optional[Path] = None,
+    skip_existing: Optional[Path] = None,
+    client: Any = None,
+    sleep: Optional[Callable[[float], None]] = None,
 ) -> pd.DataFrame:
+    """Download EOD ATM IV under one budget.
+
+    ``days_from_gaps`` fetches those ticker-days in this process, in file
+    order, with one Databento client and one upfront estimate. ``skip_existing``
+    drops any ``(ticker, as_of_date)`` that already has a non-null ``atm_iv``
+    before that estimate and before any get_cost. Results merge into the
+    artifact on ``(as_of_date, ticker)`` unless ``overwrite`` is set.
+    """
     tickers_t = [str(t).upper() for t in tickers]
-    report = estimate_cost_report(tickers_t, start=start, end=end, budget_usd=budget_usd)
+    out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
+    budget = [float(budget_usd)]
+
+    if days_from_gaps is not None:
+        pairs, dropped = resolve_explicit_pairs(days_from_gaps, skip_existing)
+        print(
+            f"[databento-iv] {len(pairs)} ticker-days to fetch "
+            f"({dropped} skipped with atm_iv already set)"
+        )
+        if not pairs:
+            print("[databento-iv] no ticker-days left to fetch")
+            if out.exists():
+                return read_artifact(out)
+            return pd.DataFrame()
+        est = estimate_explicit_eod_usd(len(pairs))
+        print(
+            f"[databento-iv] one run, one upfront EOD estimate ${est:.2f} "
+            f"for {len(pairs)} ticker-days (budget ${budget_usd:.2f})"
+        )
+        if est > budget_usd and not force and not backwards:
+            raise SystemExit(
+                f"EOD estimate ${est:.2f} exceeds budget ${budget_usd:.2f}. "
+                "Narrow the gaps file, pass --backwards to stop when live "
+                "get_cost exhausts the budget, or pass --force."
+            )
+        client = _resolve_client(client)
+        span_start = min(day for _, day in pairs)
+        span_end = max(day for _, day in pairs)
+        rate_by_date, dividend_for = load_iv_pricing_inputs(span_start, span_end)
+        dividend_yield: DividendYield = dividend_for if dividend_for is not None else 0.0
+        all_rows = bootstrap_eod_pairs(
+            pairs,
+            budget_remaining=budget,
+            checkpoint_path=out,
+            overwrite=overwrite,
+            sleep=sleep,
+            client=client,
+            rate_by_date=rate_by_date,
+            dividend_yield=dividend_yield,
+        )
+        return _finish_bootstrap(
+            all_rows,
+            out,
+            overwrite=overwrite,
+            budget_left=budget[0],
+            upsert=upsert,
+        )
+
+    client = _resolve_client(client)
+    skip_keys = filled_atm_keys(skip_existing) if skip_existing is not None else None
+    if skip_keys is not None:
+        print(
+            f"[databento-iv] skip-existing will drop {len(skip_keys)} "
+            "filled ticker-days"
+        )
+    report = estimate_cost_report(
+        tickers_t, start=start, end=end, budget_usd=budget_usd, client=client
+    )
     eod_line = next(x for x in report["lines"] if x["mode"] == "eod_window")
     est = float(eod_line["cost_usd"] or 0.0)
     print(render_cost_markdown(report))
@@ -1040,10 +1545,8 @@ def run_bootstrap(
         )
 
     rate_by_date, dividend_for = load_iv_pricing_inputs(start, end)
-    dividend_yield: DividendYield = dividend_for if dividend_for is not None else 0.0
+    dividend_yield = dividend_for if dividend_for is not None else 0.0
 
-    budget = [float(budget_usd)]
-    out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
     if backwards:
         print(
             f"[databento-iv] backwards fill {','.join(tickers_t)} "
@@ -1056,11 +1559,16 @@ def run_bootstrap(
             budget_remaining=budget,
             checkpoint_path=out,
             overwrite=overwrite,
+            sleep=sleep,
+            client=client,
+            skip_keys=skip_keys,
             rate_by_date=rate_by_date,
             dividend_yield=dividend_yield,
         )
     else:
         all_rows = []
+        gaps: list[dict[str, str]] = []
+        halt: list[bool] = []
         for ticker in tickers_t:
             print(
                 f"[databento-iv] {ticker} {start} → {end} "
@@ -1073,26 +1581,24 @@ def run_bootstrap(
                 budget_remaining=budget,
                 rate_by_date=rate_by_date,
                 dividend_yield=dividend_yield,
+                sleep=sleep,
+                client=client,
+                gaps=gaps,
+                checkpoint_path=out,
+                skip_keys=skip_keys,
+                halt=halt,
             )
             all_rows.extend(rows)
-            write_merged_artifact(
-                rows_to_frame(all_rows), out, overwrite=overwrite
-            )
+            write_merged_artifact(rows_to_frame(all_rows), out, overwrite=overwrite)
+            write_gaps_file(out, gaps)
             print(f"[databento-iv] {ticker}: {len(rows)} days")
-            if budget[0] <= 0:
+            if halt or budget[0] <= 0:
                 break
 
-    df = rows_to_frame(all_rows)
-    # Ensure source column is databento on rows from this run. A merge keeps
-    # the source already stored on rows this run did not touch.
-    if not df.empty:
-        df["source"] = SOURCE
-    write_merged_artifact(df, out, overwrite=overwrite)
-    print(
-        f"[databento-iv] wrote {len(df)} rows from this run → {out} "
-        f"(budget left ${budget[0]:.2f})"
+    return _finish_bootstrap(
+        all_rows,
+        out,
+        overwrite=overwrite,
+        budget_left=budget[0],
+        upsert=upsert,
     )
-    if upsert and not df.empty:
-        n = upsert_frame_or_raise(df, log_prefix="[databento-iv]")
-        print(f"[databento-iv] upserted {n} rows to Supabase option_iv_history")
-    return df

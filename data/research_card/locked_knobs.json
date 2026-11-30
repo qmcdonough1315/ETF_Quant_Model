@@ -1,0 +1,40 @@
+{
+  "locked_as_of": "2026-11-30",
+  "source": "config.py",
+  "note": "Starting snapshot of the research knobs in config.py. This is not a reconstruction of the knobs that were live before HOLD_OUT started on 2024-07-31. Treat this file as the lock for the out-of-sample report card as of the commit that wrote it.",
+  "knobs": {
+    "ALPHA_SHRINKAGE_WEIGHT": 0.75,
+    "FACTOR_GBM_PARAMS": {
+      "n_estimators": 200,
+      "max_depth": 5,
+      "learning_rate": 0.02,
+      "random_state": 42,
+      "verbosity": -1
+    },
+    "KALMAN_TRANSITION_VARIANCE": 1e-05,
+    "KALMAN_OBS_VARIANCE_MODE": "ridge_residual",
+    "KALMAN_OBS_VARIANCE_FIXED": 5.0,
+    "KALMAN_OBS_VARIANCE_FLOOR": 1e-06,
+    "KALMAN_SEED_MONTHS": 24,
+    "FACTOR_TILTS": {
+      "Mkt_RF": 1.0,
+      "SMB": 1.0,
+      "HML": 1.5,
+      "RMW": 1.0,
+      "CMA": 1.5,
+      "WML": 1.25,
+      "TERM": 1.0,
+      "DEF": 1.0
+    },
+    "MAX_ASSET_WEIGHT": 0.12,
+    "MAX_CATEGORY_WEIGHT": 0.3,
+    "MIN_ASSET_WEIGHT": 0.01,
+    "MAX_HOLDINGS": 15,
+    "HML_CMA_TILT_INTENSITY": 1.0,
+    "FORECAST_HORIZON_MONTHS": 3,
+    "FUND_SCORE_EWM_TAIL_MONTHS": 3,
+    "FUND_SCORE_EWM_SPAN": 2,
+    "HORIZON_VOL_LOOKBACK_MONTHS": 12,
+    "FIXED_INCOME_FACTORS": false
+  }
+}

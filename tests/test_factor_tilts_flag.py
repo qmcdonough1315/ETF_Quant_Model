@@ -17,6 +17,8 @@ from run_walkforward_backtest import (
 )
 
 # Production defaults. --no-tilts must not edit this dict.
+# TERM and DEF stay at 1.0; they are recorded and unused while
+# FIXED_INCOME_FACTORS is False.
 _CONFIGURED_TILTS = {
     "Mkt_RF": 1.0,
     "SMB": 1.0,
@@ -24,6 +26,8 @@ _CONFIGURED_TILTS = {
     "RMW": 1.0,
     "CMA": 1.5,
     "WML": 1.25,
+    "TERM": 1.0,
+    "DEF": 1.0,
 }
 
 

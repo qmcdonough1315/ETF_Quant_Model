@@ -6,6 +6,14 @@ on:
     - cron: '0 13 * * 0'
   workflow_dispatch: # Allows manual triggers anytime from GitHub Actions tab
 
+permissions:
+  contents: read
+
+# Queue a manual dispatch behind a scheduled run instead of overlapping it.
+concurrency:
+  group: weekly-run
+  cancel-in-progress: false
+
 jobs:
   run-model:
     runs-on: ubuntu-latest
@@ -102,3 +110,18 @@ jobs:
         SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       run: |
         PYTHONPATH=. python3 scripts/check_supabase.py --freshness
+
+    # main.py writes data/realism/realism_{date}.json before the Supabase
+    # export. Keep that dump, plus any walk-forward summary.json under
+    # artifacts/, after the runner is destroyed. Do not upload secrets,
+    # .env files, or option CSVs from data/option_iv_history/.
+    - name: Upload realism and backtest summaries
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: weekly-realism-and-backtest-summaries
+        retention-days: 30
+        if-no-files-found: ignore
+        path: |
+          data/realism/
+          artifacts/**/summary.json

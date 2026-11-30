@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from sklearn.multioutput import MultiOutputRegressor
 import lightgbm as lgb
@@ -32,10 +33,17 @@ def build_factor_features(
     X_factors = pd.DataFrame(X_dict, index=df_factors.index)
 
     macro_features = macro_df.copy()
-    if all(
-        k in macro_features.columns
-        for k in ["cpi_inflation", "yield_curve_slope", "wti_oil", "usd_index"]
-    ):
+    # Skip both interaction terms unless every input is present. A missing
+    # vix or credit_spread must not raise KeyError.
+    interaction_cols = (
+        "cpi_inflation",
+        "yield_curve_slope",
+        "wti_oil",
+        "usd_index",
+        "vix",
+        "credit_spread",
+    )
+    if all(k in macro_features.columns for k in interaction_cols):
         macro_features["stagflation_risk"] = (
             macro_features["cpi_inflation"] * macro_features["yield_curve_slope"]
         )
@@ -50,21 +58,29 @@ def build_factor_features(
 def build_factor_targets(
     factor_df: pd.DataFrame,
     horizon: int | None = None,
+    columns: list[str] | None = None,
 ) -> pd.DataFrame:
     """
     Forward compounded factor returns over `horizon` months.
 
     Uses shift(-h) for labels only. Trailing rows where the forward window is
     incomplete are NaN and must not be used as training targets.
+
+    `columns` defaults to ``TARGET_FACTORS``. Passing TERM/DEF builds those
+    labels only and does not change the equity feature matrix.
     """
     if horizon is None:
         horizon = config.FORECAST_HORIZON_MONTHS
 
     factor_df = _as_month_period_index(factor_df)
-    df_factors = factor_df[config.TARGET_FACTORS].copy()
+    names = list(config.TARGET_FACTORS if columns is None else columns)
+    missing = [col for col in names if col not in factor_df.columns]
+    if missing:
+        raise KeyError(f"Factor columns missing: {missing}")
+    df_factors = factor_df[names].copy()
 
     Y_dict = {}
-    for col in config.TARGET_FACTORS:
+    for col in names:
         comp_return = pd.Series(1.0, index=df_factors.index)
         for h in range(1, horizon + 1):
             comp_return *= 1 + df_factors[col].shift(-h)
@@ -137,6 +153,45 @@ def select_train_predict_indices(
     return train_index, pred_idx
 
 
+def _historical_forward_mean(series: pd.Series, horizon: int | None = None) -> float:
+    """Compound the in-sample average monthly return over `horizon` months.
+
+    The caller passes a point-in-time factor frame, so this mean does not see
+    months after the decision cutoff. It is only the fallback when the TERM/DEF
+    model cannot be fit.
+    """
+    if horizon is None:
+        horizon = int(config.FORECAST_HORIZON_MONTHS)
+    monthly = pd.to_numeric(series, errors="coerce").dropna()
+    if monthly.empty:
+        return 0.0
+    avg = float(monthly.mean())
+    if not np.isfinite(avg):
+        return 0.0
+    return float((1.0 + avg) ** int(horizon) - 1.0)
+
+
+def _forecast_named_factors(
+    factor_df: pd.DataFrame,
+    macro_df: pd.DataFrame,
+    columns: list[str],
+) -> dict[str, float]:
+    """Forecast `columns` from the equity-factor feature matrix.
+
+    A separate model so the six equity forecasts are unchanged.
+    """
+    X_full = build_factor_features(factor_df, macro_df)
+    Y_full = build_factor_targets(factor_df, columns=columns)
+    common = X_full.index.intersection(Y_full.index)
+    X = X_full.loc[common]
+    Y = Y_full.loc[common]
+    train_index, pred_idx = select_train_predict_indices(X, Y)
+    model = MultiOutputRegressor(lgb.LGBMRegressor(**config.FACTOR_GBM_PARAMS))
+    model.fit(X.loc[train_index], Y.loc[train_index])
+    pred_vector = model.predict(X.loc[[pred_idx]])[0]
+    return {factor: float(pred) for factor, pred in zip(columns, pred_vector)}
+
+
 def generate_factor_forecasts(
     factor_df: pd.DataFrame,
     macro_df: pd.DataFrame,
@@ -157,6 +212,25 @@ def generate_factor_forecasts(
     predictions = {
         factor: float(pred) for factor, pred in zip(config.TARGET_FACTORS, pred_vector)
     }
+    # TERM and DEF are forecast only while the research switch is on, and only
+    # from the same lagged equity/macro features. The equity fit above is not
+    # refit, so those six predictions stay put.
+    if bool(getattr(config, "FIXED_INCOME_FACTORS", False)):
+        extra = [
+            factor
+            for factor in getattr(config, "BOND_FACTORS", [])
+            if factor not in predictions and factor in factor_df.columns
+        ]
+        if extra:
+            try:
+                predictions.update(_forecast_named_factors(factor_df, macro_df, extra))
+            except Exception as exc:  # noqa: BLE001 — equity forecasts already exist
+                print(
+                    f"⚠️ Bond-factor forecast failed ({exc}). "
+                    "Using the in-sample average compounded over the horizon."
+                )
+                for factor in extra:
+                    predictions[factor] = _historical_forward_mean(factor_df[factor])
     return {
         "predictions": predictions,
         "asof": str(pred_idx),

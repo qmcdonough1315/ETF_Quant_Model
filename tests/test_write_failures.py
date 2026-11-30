@@ -657,3 +657,17 @@ def test_workflows_fail_closed_and_keep_thetadata_soft_skip():
     assert "check_supabase.py --freshness" in weekly
     assert "--checks iv" not in weekly
     assert weekly.rfind("check_supabase.py --freshness") > weekly.rfind("python main.py")
+
+
+def test_weekly_run_uploads_realism_and_backtest_summaries():
+    weekly = (ROOT / ".github" / "workflows" / "weekly_run.yml").read_text()
+    start = weekly.index("- name: Upload realism and backtest summaries")
+    block = weekly[start:]
+    assert start > weekly.rfind("python main.py")
+    assert "if: always()" in block
+    assert "uses: actions/upload-artifact@v4" in block
+    assert "retention-days: 30" in block
+    assert "data/realism/" in block
+    assert "artifacts/**/summary.json" in block
+    assert "data/option_iv_history" not in block
+    assert ".env" not in block

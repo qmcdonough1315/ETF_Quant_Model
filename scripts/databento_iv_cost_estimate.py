@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from modules.databento_iv_bootstrap import (
     DEFAULT_BUDGET_USD,
+    DEFAULT_COST_ESTIMATE_PATH,
     DEFAULT_END,
     DEFAULT_START,
     run_cost_estimate,
@@ -43,7 +44,11 @@ def main() -> None:
     parser.add_argument(
         "--artifact",
         type=Path,
-        default=Path("/opt/cursor/artifacts/databento_iv_cost_estimate.md"),
+        default=DEFAULT_COST_ESTIMATE_PATH,
+        help=(
+            "Markdown report path. The JSON sidecar is written beside it. "
+            f"Default: {DEFAULT_COST_ESTIMATE_PATH}"
+        ),
     )
     args = parser.parse_args()
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]

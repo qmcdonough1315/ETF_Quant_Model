@@ -104,3 +104,21 @@ def test_features_do_not_use_same_month_factor_levels():
     first = complete.index[0]
     # lag1 for Mkt_RF equals prior month factor, not contemporaneous
     assert X.loc[first, "Mkt_RF_lag1"] == pytest.approx(float(factors.loc[first - 1, "Mkt_RF"]))
+
+
+def test_interaction_features_present_when_macro_columns_exist():
+    factors, macro = _synthetic_factor_macro(12)
+    X = build_factor_features(factors, macro, lookback_lags=3)
+    assert "stagflation_risk" in X.columns
+    assert "vix_x_credit_spread" in X.columns
+
+
+@pytest.mark.parametrize("missing", ["vix", "credit_spread"])
+def test_stagflation_guard_skips_when_interaction_column_missing(missing):
+    """A missing vix or credit_spread skips the block instead of KeyError."""
+    factors, macro = _synthetic_factor_macro(12)
+    macro = macro.drop(columns=[missing])
+    X = build_factor_features(factors, macro, lookback_lags=3)
+    assert "vix_x_credit_spread" not in X.columns
+    assert "stagflation_risk" not in X.columns
+    assert "cpi_inflation" in X.columns

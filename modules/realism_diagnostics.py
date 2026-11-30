@@ -85,15 +85,26 @@ def annualized_sharpe_equivalent(
 
 def _beta_row(states: pd.DataFrame) -> dict[str, float]:
     recent = states.tail(3).ewm(span=2).mean().iloc[-1]
-    return {
-        "Mkt_RF": float(recent["beta_mkt"]),
-        "SMB": float(recent["beta_smb"]),
-        "HML": float(recent["beta_hml"]),
-        "RMW": float(recent["beta_rmw"]),
-        "CMA": float(recent["beta_cma"]),
-        "WML": float(recent["beta_wml"]),
-        "alpha_m": float(recent["alpha"]),
+
+    def _get(column: str) -> float:
+        if column not in recent.index or pd.isna(recent[column]):
+            return 0.0
+        return float(recent[column])
+
+    out = {
+        "Mkt_RF": _get("beta_mkt"),
+        "SMB": _get("beta_smb"),
+        "HML": _get("beta_hml"),
+        "RMW": _get("beta_rmw"),
+        "CMA": _get("beta_cma"),
+        "WML": _get("beta_wml"),
+        "alpha_m": _get("alpha"),
     }
+    if "beta_term" in recent.index:
+        out["TERM"] = _get("beta_term")
+    if "beta_def" in recent.index:
+        out["DEF"] = _get("beta_def")
+    return out
 
 
 def factor_contribution_table(
@@ -104,10 +115,17 @@ def factor_contribution_table(
     apply_tilts: bool = True,
 ) -> pd.DataFrame:
     """Per-holding, per-factor β×forecast contributions (horizon expected factor piece)."""
+    names = list(config.TARGET_FACTORS)
     preds = {
         f: float(predictions[f]) * (config.FACTOR_TILTS[f] if apply_tilts else 1.0)
-        for f in config.TARGET_FACTORS
+        for f in names
     }
+    for factor in getattr(config, "BOND_FACTORS", []):
+        if factor in preds or factor not in predictions:
+            continue
+        tilt = config.FACTOR_TILTS.get(factor, 1.0) if apply_tilts else 1.0
+        preds[factor] = float(predictions[factor]) * float(tilt)
+        names.append(factor)
     rows = []
     for _, row in holdings.iterrows():
         ticker = str(row["Ticker"])
@@ -115,8 +133,8 @@ def factor_contribution_table(
         if ticker not in beta_profiles:
             continue
         betas = _beta_row(beta_profiles[ticker])
-        for factor in config.TARGET_FACTORS:
-            beta = betas[factor]
+        for factor in names:
+            beta = float(betas.get(factor, 0.0))
             pred = preds[factor]
             contrib = beta * pred
             # Fade tailwind: negative factor forecast × negative beta still

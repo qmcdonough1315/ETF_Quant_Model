@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from modules.databento_iv_bootstrap import (
+    DEFAULT_COST_ESTIMATE_PATH,
     SOURCE,
     bootstrap_eod_backwards,
     bootstrap_symbol_eod,
@@ -25,6 +26,7 @@ from modules.databento_iv_bootstrap import (
     read_gap_requests,
     render_cost_markdown,
     run_bootstrap,
+    run_cost_estimate,
     trading_days,
 )
 from modules.thetadata_iv_bootstrap import AtmIvRow
@@ -149,6 +151,32 @@ def test_estimate_report_markdown_without_api_key(monkeypatch):
     assert any(p["name"] == "core3_full_history" for p in report["budget_packs"])
     assert "Budget packs" in md
     assert report["calibration"]["method"] == "heuristic"
+
+
+def test_run_cost_estimate_defaults_to_repo_relative_path(tmp_path, monkeypatch):
+    """No API key: heuristic report lands under data/option_iv_history/."""
+    monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert DEFAULT_COST_ESTIMATE_PATH == Path(
+        "data/option_iv_history/databento_iv_cost_estimate.md"
+    )
+    assert not DEFAULT_COST_ESTIMATE_PATH.is_absolute()
+
+    report = run_cost_estimate(
+        tickers=["SPY"],
+        start=date(2024, 1, 2),
+        end=date(2024, 1, 3),
+        budget_usd=125.0,
+    )
+
+    md = tmp_path / DEFAULT_COST_ESTIMATE_PATH
+    sidecar = md.with_suffix(".json")
+    assert md.is_file()
+    assert sidecar.is_file()
+    assert sidecar.parent == md.parent
+    assert "cbbo-1m" in md.read_text()
+    assert report["calibration"]["method"] == "heuristic"
+    assert "/opt/cursor" not in str(md)
 
 
 def test_phase1_full_history_needs_budget_pack(monkeypatch):

@@ -65,6 +65,8 @@ def _hydrate_results_from_artifacts(period_dir: Path) -> Optional[pd.DataFrame]:
     df.attrs["cost_bps_one_way"] = summary.get("cost_bps_one_way")
     df.attrs["start_date"] = summary.get("start")
     df.attrs["end_date"] = summary.get("end")
+    if "survivorship_complete" in summary:
+        df.attrs["survivorship_complete"] = bool(summary.get("survivorship_complete"))
     return df
 
 
@@ -141,6 +143,9 @@ def main() -> None:
                     "benchmarks": results.attrs.get("benchmark_summaries"),
                     "horizon_label": results.attrs.get("horizon_label"),
                     "cost_bps_one_way": results.attrs.get("cost_bps_one_way"),
+                    "survivorship_complete": bool(
+                        results.attrs.get("survivorship_complete", False)
+                    ),
                 },
             )
 

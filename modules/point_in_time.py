@@ -8,13 +8,29 @@ import pandas as pd
 
 import config
 
-# Surviving names in ETF_CATEGORIES, plus any delisted rows added later.
+# Surviving names in ETF_CATEGORIES. Delisted names are merged from the seed file.
 DEFAULT_UNIVERSE_HISTORY = (
     Path(__file__).resolve().parents[1] / "data" / "etf_universe_history.csv"
 )
+DEFAULT_DELISTED_UNIVERSE = (
+    Path(__file__).resolve().parents[1] / "data" / "etf_universe_delisted.csv"
+)
+# The shipped delisted file is a handful of documented closures, not a
+# survivorship-free universe. Leave this False until that file is replaced
+# with a full dead-name list (CRSP via WRDS, or an equivalent).
+SURVIVORSHIP_FILE_COMPLETE = False
 MIN_LISTED_MONTHS = 12
+DELISTED_COLUMNS = (
+    "ticker",
+    "name",
+    "category",
+    "inception_date",
+    "delist_date",
+    "source",
+)
 
 _HISTORY_CACHE: dict[str, pd.DataFrame] = {}
+_DELIST_CACHE: dict[str, pd.DataFrame] = {}
 
 
 def ken_french_asof(
@@ -226,16 +242,268 @@ def _asof_timestamp(value) -> pd.Timestamp:
     return ts.normalize()
 
 
-def load_etf_universe_history(path: str | Path | None = None) -> pd.DataFrame:
-    """Load ticker, inception_date, delist_date. Blank delist_date → still listed."""
-    csv_path = Path(path) if path is not None else DEFAULT_UNIVERSE_HISTORY
+def load_delist_events(path: str | Path | None = None) -> pd.DataFrame:
+    """Delisted-fund rows, including liquidation_value when that column exists.
+
+    Missing file → empty frame. Every present row needs a delist_date and a source.
+    liquidation_value is the terminal NAV used for the delist month when known;
+    a blank cell stays missing and the last traded close is left alone.
+    """
+    csv_path = Path(path) if path is not None else DEFAULT_DELISTED_UNIVERSE
     key = str(csv_path.resolve())
+    cached = _DELIST_CACHE.get(key)
+    if cached is not None:
+        return cached.copy()
+
+    columns = list(DELISTED_COLUMNS) + ["liquidation_value"]
+    if not csv_path.exists():
+        frame = pd.DataFrame(columns=columns)
+        _DELIST_CACHE[key] = frame
+        return frame.copy()
+
+    raw = pd.read_csv(csv_path)
+    missing = [col for col in DELISTED_COLUMNS if col not in raw.columns]
+    if missing:
+        raise ValueError(f"delisted universe missing columns: {missing}")
+    frame = pd.DataFrame(
+        {
+            "ticker": raw["ticker"].astype(str).str.strip().str.upper(),
+            "name": raw["name"].astype(str).str.strip(),
+            "category": raw["category"].astype(str).str.strip(),
+            "inception_date": _naive_timestamps(raw["inception_date"]),
+            "delist_date": _naive_timestamps(raw["delist_date"]),
+            "source": raw["source"].astype(str).str.strip(),
+        }
+    )
+    if "liquidation_value" in raw.columns:
+        frame["liquidation_value"] = pd.to_numeric(raw["liquidation_value"], errors="coerce")
+    else:
+        frame["liquidation_value"] = float("nan")
+    frame = frame[frame["ticker"].ne("") & frame["ticker"].ne("NAN")].copy()
+    undated = frame.loc[frame["delist_date"].isna(), "ticker"].tolist()
+    if undated:
+        raise ValueError(f"delisted universe rows missing delist_date: {undated}")
+    unsourced = frame.loc[
+        frame["source"].eq("") | frame["source"].str.lower().eq("nan"), "ticker"
+    ].tolist()
+    if unsourced:
+        raise ValueError(f"delisted universe rows missing source: {unsourced}")
+    frame = frame.drop_duplicates(subset="ticker", keep="first").reset_index(drop=True)
+    _DELIST_CACHE[key] = frame
+    return frame.copy()
+
+
+def _prefer_delisted_rows(survivors: pd.DataFrame, delisted: pd.DataFrame) -> pd.DataFrame:
+    """One row per ticker. A row that carries a delist_date wins over a blank one."""
+    both = pd.concat([survivors, delisted], ignore_index=True)
+    both = both.sort_values(
+        ["ticker", "delist_date"], na_position="last", kind="mergesort"
+    )
+    both = both.drop_duplicates(subset="ticker", keep="first")
+    return both.sort_values("ticker", kind="mergesort").reset_index(drop=True)
+
+
+def load_etf_universe_history(
+    path: str | Path | None = None,
+    *,
+    delisted_path: str | Path | None = None,
+    include_delisted: bool = True,
+) -> pd.DataFrame:
+    """Load ticker, inception_date, delist_date. Blank delist_date → still listed.
+
+    The default path merges `data/etf_universe_delisted.csv` into the survivor
+    file. A closed fund is then eligible only once it has seasoned and only
+    while `delist_date` is strictly after the decision date.
+    """
+    csv_path = Path(path) if path is not None else DEFAULT_UNIVERSE_HISTORY
+    dead_path = None
+    if include_delisted:
+        dead_path = Path(delisted_path) if delisted_path is not None else DEFAULT_DELISTED_UNIVERSE
+    key = f"{csv_path.resolve()}|{'' if dead_path is None else dead_path.resolve()}"
     cached = _HISTORY_CACHE.get(key)
     if cached is not None:
         return cached.copy()
-    frame = _normalize_history(pd.read_csv(csv_path))
-    _HISTORY_CACHE[key] = frame
-    return frame.copy()
+    survivors = _normalize_history(pd.read_csv(csv_path))
+    if dead_path is not None and dead_path.exists():
+        merged = _prefer_delisted_rows(survivors, _normalize_history(load_delist_events(dead_path)))
+    else:
+        merged = survivors
+    _HISTORY_CACHE[key] = merged
+    return merged.copy()
+
+
+def survivorship_complete(history: pd.DataFrame | None = None) -> bool:
+    """True only when some name has a delist_date and the dead-name file is complete.
+
+    A history with no delist_date is incomplete even if the file is marked
+    complete. The shipped seed stays incomplete until SURVIVORSHIP_FILE_COMPLETE
+    is flipped after a full CRSP/WRDS (or equivalent) load.
+    """
+    frame = _normalize_history(history) if history is not None else load_etf_universe_history()
+    if not bool(frame["delist_date"].notna().any()):
+        return False
+    return bool(SURVIVORSHIP_FILE_COMPLETE)
+
+
+def warn_incomplete_survivorship(history: pd.DataFrame | None = None) -> bool:
+    """Print a warning when the backtest is not survivorship-free. Returns True if it warned."""
+    frame = _normalize_history(history) if history is not None else load_etf_universe_history()
+    if survivorship_complete(frame):
+        return False
+    n_delisted = int(frame["delist_date"].notna().sum())
+    if n_delisted == 0:
+        print(
+            "WARNING: survivorship_complete=False. No delist_date is set in the "
+            "merged universe history (data/etf_universe_history.csv + "
+            "data/etf_universe_delisted.csv). The backtest only sees funds that "
+            "are still listed, so results are biased toward survivors."
+        )
+    else:
+        print(
+            "WARNING: survivorship_complete=False. "
+            f"The merged universe history has delist dates for {n_delisted} names, but "
+            "data/etf_universe_delisted.csv is a partial seed, not a "
+            "survivorship-free universe. Most dead funds are still missing, so "
+            "results remain biased toward survivors."
+        )
+    return True
+
+
+def category_for_ticker(ticker: str) -> str:
+    """Sleeve label from ETF_CATEGORIES, else the delisted-file category, else Other."""
+    key = str(ticker).strip().upper()
+    known = config.ETF_CATEGORY_BY_TICKER.get(key)
+    if known:
+        return known
+    events = load_delist_events()
+    match = events.loc[events["ticker"] == key, "category"]
+    if len(match):
+        label = str(match.iloc[0]).strip()
+        if label and label.lower() != "nan":
+            return label
+    return "Other"
+
+
+def backtest_tickers(explicit: list[str] | None = None) -> list[str]:
+    """Default walk-forward universe: live names plus the delisted seed.
+
+    An explicit list (smoke mode, a caller-supplied universe) is used as given.
+    """
+    if explicit is not None:
+        return [str(ticker).strip().upper() for ticker in explicit if str(ticker).strip()]
+    seen: set[str] = set()
+    out: list[str] = []
+    extra = load_delist_events()["ticker"].tolist() if DEFAULT_DELISTED_UNIVERSE.exists() else []
+    for ticker in list(config.ETF_POPULATION) + extra:
+        key = str(ticker).strip().upper()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+def _delist_table(events: pd.DataFrame | None) -> pd.DataFrame:
+    if events is None:
+        events = load_delist_events()
+    columns = ["ticker", "delist_date", "liquidation_value"]
+    if events is None or len(events) == 0:
+        return pd.DataFrame(columns=columns)
+    missing = {"ticker", "delist_date"} - set(events.columns)
+    if missing:
+        raise ValueError(f"delist events missing columns: {sorted(missing)}")
+    frame = pd.DataFrame(
+        {
+            "ticker": events["ticker"].astype(str).str.strip().str.upper(),
+            "delist_date": _naive_timestamps(events["delist_date"]),
+        }
+    )
+    if "liquidation_value" in events.columns:
+        frame["liquidation_value"] = pd.to_numeric(events["liquidation_value"], errors="coerce")
+    else:
+        frame["liquidation_value"] = float("nan")
+    frame = frame.dropna(subset=["delist_date"])
+    return frame.drop_duplicates(subset="ticker", keep="first").reset_index(drop=True)
+
+
+def _index_months(index: pd.Index) -> pd.PeriodIndex:
+    """Calendar month of each bar. Monthly panels are labeled at month start or month end."""
+    if isinstance(index, pd.PeriodIndex):
+        return index.asfreq("M")
+    stamps = pd.to_datetime(index)
+    if isinstance(stamps, pd.DatetimeIndex) and stamps.tz is not None:
+        stamps = stamps.tz_convert("UTC").tz_localize(None)
+    return stamps.to_period("M")
+
+
+def apply_delist_to_prices(
+    prices: pd.DataFrame,
+    events: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Drop prices after each name's delist month. Use liquidation NAV on that month when known.
+
+    Bars are monthly. A print belongs to the delist month when its timestamp falls
+    in that calendar month, whether the label is the first day or the last day.
+    Later months become NaN. When liquidation_value is present, it replaces the
+    last price inside the delist month so the last return is liquidation / prior - 1.
+    """
+    if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
+        return prices
+    table = _delist_table(events)
+    if table.empty:
+        return prices.copy()
+    out = prices.copy()
+    months = _index_months(out.index)
+    lookup = table.set_index("ticker")
+    for col in list(out.columns):
+        key = str(col).strip().upper()
+        if key not in lookup.index:
+            continue
+        delist = pd.Timestamp(lookup.at[key, "delist_date"])
+        if pd.isna(delist):
+            continue
+        delist_month = delist.to_period("M")
+        in_month = months == delist_month
+        after = months > delist_month
+        liquidation = lookup.at[key, "liquidation_value"]
+        if pd.notna(liquidation) and in_month.any():
+            labels = out.index[in_month]
+            if len(labels):
+                out.loc[labels[-1], col] = float(liquidation)
+        if after.any():
+            out.loc[after, col] = float("nan")
+    return out
+
+
+def apply_delist_to_returns(
+    returns: pd.DataFrame,
+    events: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """NaN return months strictly after each name's delist month.
+
+    The delist month itself is kept. A liquidation NAV is a price, so it is
+    applied in apply_delist_to_prices before returns are computed. This clip
+    still ends a return panel that was built without that step.
+    """
+    if returns is None or not isinstance(returns, pd.DataFrame) or returns.empty:
+        return returns
+    table = _delist_table(events)
+    if table.empty:
+        return returns.copy()
+    out = returns.copy()
+    months = _index_months(out.index)
+    lookup = table.set_index("ticker")
+    for col in list(out.columns):
+        key = str(col).strip().upper()
+        if key not in lookup.index:
+            continue
+        delist = pd.Timestamp(lookup.at[key, "delist_date"])
+        if pd.isna(delist):
+            continue
+        after = months > delist.to_period("M")
+        if after.any():
+            out.loc[after, col] = float("nan")
+    return out
 
 
 def universe_asof(
@@ -249,9 +517,10 @@ def universe_asof(
 
     A name is eligible when `inception_date <= date - min_listed_months` and
     `delist_date` is blank or strictly after `date`. Tickers absent from the
-    history are not eligible. Delisted funds are not in the shipped file —
-    add them from a survivorship-free source before treating results as
-    free of survivorship bias.
+    history are not eligible. The default history merges
+    `data/etf_universe_delisted.csv`, so a closed fund is in the universe from
+    its seasoned inception through the day before `delist_date`. That seed is
+    not a complete dead-name list; survivorship_complete stays false until it is.
     """
     if int(min_listed_months) < 0:
         raise ValueError("min_listed_months must be >= 0")

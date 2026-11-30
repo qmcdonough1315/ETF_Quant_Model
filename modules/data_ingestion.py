@@ -13,7 +13,11 @@ import pandas_datareader.data as web
 import yfinance as yf
 
 import config
-from modules.point_in_time import live_decision_asof
+from modules.point_in_time import (
+    apply_delist_to_prices,
+    apply_delist_to_returns,
+    live_decision_asof,
+)
 
 CACHE_DIR = "data"
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -58,9 +62,13 @@ def fetch_etf_returns(tickers: list, start_date: str = "1996-01-01") -> pd.DataF
     print(f"📥 Fetching ETF returns starting from {start_date}...")
     raw_data = yf.download(tickers, start=start_date, interval="1mo", auto_adjust=True, progress=False)
     prices = raw_data['Close'] if isinstance(raw_data.columns, pd.MultiIndex) else (raw_data['Close'] if 'Close' in raw_data else raw_data)
+    if isinstance(prices, pd.Series):
+        prices = prices.to_frame()
+    # End a closed fund in its delist month, using liquidation NAV when the file has one.
+    prices = apply_delist_to_prices(prices)
     monthly_returns = prices.dropna(how='all', axis=1).pct_change().dropna(how='all')
     monthly_returns.index = pd.to_datetime(monthly_returns.index).to_period('M')
-    return _drop_unfinished_calendar_month(monthly_returns)
+    return apply_delist_to_returns(_drop_unfinished_calendar_month(monthly_returns))
 
 
 def _http_get(url: str, timeout: int = 60) -> bytes:

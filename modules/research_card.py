@@ -13,6 +13,7 @@ import pandas as pd
 
 import config
 from modules.backtest_returns import portfolio_period_return
+from modules.point_in_time import survivorship_complete
 from modules.walkforward_metrics import summarize_period_returns
 
 
@@ -41,6 +42,7 @@ def research_assumptions(
         "risk_free_rate": float(config.RESEARCH_RISK_FREE_RATE),
         "weighting": "Target_Weight",
         "headline_peer": str(config.RESEARCH_HEADLINE_PEER),
+        "survivorship_complete": bool(survivorship_complete()),
         "note": (
             "Allocator view is $100k at 50/50 ETF model / options book when IV history "
             "covers the window. Paper ops may still show $25k options sleeve + $25k "
@@ -280,16 +282,25 @@ def render_report_markdown(card: dict[str, Any]) -> str:
             f"- n_error_windows: {n_error_windows_from_card(card)} "
             "(failed rebalance windows excluded from metrics)"
         ),
-        "",
-        a.get("note", ""),
-        "",
-        "## Period matrix",
-        "",
-        markdown_period_table(card),
-        "",
-        "## Benchmarks",
-        "",
     ]
+    if "survivorship_complete" in a:
+        lines.append(
+            f"- survivorship_complete: {bool(a['survivorship_complete'])} "
+            "(false means dead funds are missing, so the path is biased toward survivors)"
+        )
+    lines.extend(
+        [
+            "",
+            a.get("note", ""),
+            "",
+            "## Period matrix",
+            "",
+            markdown_period_table(card),
+            "",
+            "## Benchmarks",
+            "",
+        ]
+    )
     for bid, spec in (card.get("benchmarks") or {}).items():
         lines.append(f"- `{bid}` — {spec.get('label')} ({spec.get('role')})")
     lines.extend(["", "## Period detail", ""])

@@ -155,11 +155,11 @@ Output: `Target_Weight` vector consumed by the paper DCA / Alpaca equity propose
 
 Walk-forward rebalances do not treat that list as if every name had existed for the whole sample.
 `data/etf_universe_history.csv` (`ticker`, `inception_date`, `delist_date`) records listing dates for the names currently in `ETF_CATEGORIES`.
-`universe_asof(date)` keeps tickers whose inception is at least 12 months before the rebalance and that are not yet delisted.
-Inception dates in the shipped file are Yahoo first-trade dates (UTC) for those survivors.
+`data/etf_universe_delisted.csv` (`ticker`, `name`, `category`, `inception_date`, `delist_date`, `source`) is a partial seed of documented closures. `load_etf_universe_history()` merges it, and `universe_asof(date)` keeps a ticker whose inception is at least 12 months before the rebalance and whose `delist_date` is blank or strictly after that date.
+Inception dates in the survivor file are Yahoo first-trade dates (UTC). Dates in the delisted seed are the exchange first-trade date, or the prospectus effective date when that is the sourced listing date. Each delisted row names the notice it came from.
+A delisted name's returns stop in the delist month. When `liquidation_value` is present on that file, the delist month uses that NAV; none of the seed rows publish a dollar NAV, so those months keep the last traded close.
 `RHS` has no Yahoo listing under that symbol after the June 2023 rename to `RSPS`; the row uses the surviving fund's first-trade date (2006-11-07), not a delisting.
-**Delisted ETFs must be added from a survivorship-free source** (CRSP or an equivalent survivorship-free ETF database) before a backtest can be treated as free of survivorship bias.
-A blank `delist_date` means the name is still listed; a ticker that is not in the file is not eligible.
+The seed is not a survivorship-free universe. Walk-forward `summary.json` sets `survivorship_complete` to false, and the backtest prints a warning, until the delisted file covers the dead names a CRSP/WRDS pull (if Georgetown access covers it) or an equivalent source would include. A blank `delist_date` means the name is still listed. A ticker that is in neither file is not eligible.
 
 ---
 

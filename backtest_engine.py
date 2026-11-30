@@ -6,7 +6,13 @@ from modules.data_ingestion import fetch_macro_vintages
 from modules.fund_scorer import score_and_rank_funds
 from modules.dynamic_beta_estimator import run_kalman_filter_regressions
 from modules.factor_forecaster import generate_factor_forecasts
-from modules.point_in_time import ken_french_asof, macro_asof, universe_asof
+from modules.point_in_time import (
+    apply_delist_to_returns,
+    ken_french_asof,
+    macro_asof,
+    universe_asof,
+    warn_incomplete_survivorship,
+)
 
 
 def _period_label(ts) -> str:
@@ -53,7 +59,8 @@ def run_historical_backtest(
     print(f"Equity cost: {cost_bps_one_way:.1f} bps one-way")
     print(
         "Point-in-time candidates: universe_asof "
-        "(listed ≥12 months, not delisted; data/etf_universe_history.csv)"
+        "(listed ≥12 months, not delisted; "
+        "data/etf_universe_history.csv + data/etf_universe_delisted.csv)"
     )
     print(
         "Point-in-time macro: macro_asof on ALFRED vintages for CPIAUCSL, M2SL, INDPRO; "
@@ -62,6 +69,8 @@ def run_historical_backtest(
     if macro_vintages is None:
         macro_vintages = fetch_macro_vintages()
     print(f"Initial Capital: ${initial_capital:,.2f}\n")
+    warn_incomplete_survivorship()
+    df_etfs = apply_delist_to_returns(df_etfs)
 
     all_dates = df_etfs.index
     test_dates = all_dates[(all_dates >= start_date) & (all_dates <= end_date)]

@@ -7,28 +7,257 @@ from sklearn.linear_model import RidgeCV
 
 import config
 
+# pykalman EM iterations when KALMAN_OBS_VARIANCE_MODE == "em".
+# Only the seed window is passed in, so this never sees months after the as-of date.
+_EM_ITERATIONS = 10
 
-def _observation_covariance(ridge_model: RidgeCV, X_seed: np.ndarray, y_seed: np.ndarray) -> float:
+_STATE_COLUMNS = [
+    "alpha",
+    "beta_mkt",
+    "beta_smb",
+    "beta_hml",
+    "beta_rmw",
+    "beta_cma",
+    "beta_wml",
+]
+
+
+class KalmanBetaProfiles(dict):
+    """Ticker -> Kalman state frame, plus per-ticker noise diagnostics.
+
+    Diagnostics live on the instance, not as a dict entry, so callers that
+    iterate ticker frames are unchanged.
+    """
+
+    def __init__(self, *args, diagnostics=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.diagnostics = {} if diagnostics is None else diagnostics
+
+
+def _seed_months() -> int:
+    months = int(getattr(config, "KALMAN_SEED_MONTHS", 24))
+    if months < 1:
+        raise ValueError(f"KALMAN_SEED_MONTHS must be >= 1, got {months}")
+    return months
+
+
+def _obs_floor() -> float:
+    return float(getattr(config, "KALMAN_OBS_VARIANCE_FLOOR", 1e-6))
+
+
+def _parameter_count(X_seed: np.ndarray, fit_intercept: bool) -> int:
+    """Alpha + factor loadings. 7 for the six-factor model with an intercept."""
+    X = np.asarray(X_seed, dtype=float)
+    k = 1 if X.ndim == 1 else int(X.shape[1])
+    return k + (1 if fit_intercept else 0)
+
+
+def _ridge_effective_df(ridge_model: RidgeCV, X_seed: np.ndarray) -> float:
+    """
+    Ridge effective degrees of freedom: trace of the hat matrix.
+
+    With an unpenalized intercept this is ``1 + tr(X_c (X_c'X_c + αI)^{-1} X_c')``,
+    which is the hat matrix sklearn uses when ``fit_intercept=True``.
+    If that trace cannot be computed, fall back to the full parameter count
+    (7 = alpha + six factors in production). That fallback is conservative:
+    it removes more degrees of freedom and does not understate noise.
+    """
+    X = np.asarray(X_seed, dtype=float)
+    if X.ndim == 1:
+        X = X.reshape(-1, 1)
+    fit_intercept = bool(getattr(ridge_model, "fit_intercept", True))
+    p = _parameter_count(X, fit_intercept)
+    alpha = getattr(ridge_model, "alpha_", None)
+    if alpha is None:
+        alpha = getattr(ridge_model, "alpha", None)
+    if alpha is None:
+        return float(p)
+    alpha = float(np.asarray(alpha, dtype=float).reshape(-1)[0])
+    k = int(X.shape[1])
+    try:
+        if fit_intercept:
+            Xc = X - X.mean(axis=0, keepdims=True)
+            gram = Xc.T @ Xc
+            slopes = np.linalg.solve(gram + alpha * np.eye(k), gram)
+            p_eff = 1.0 + float(np.trace(slopes))
+        else:
+            gram = X.T @ X
+            slopes = np.linalg.solve(gram + alpha * np.eye(k), gram)
+            p_eff = float(np.trace(slopes))
+    except np.linalg.LinAlgError:
+        return float(p)
+    if not np.isfinite(p_eff):
+        return float(p)
+    return float(min(max(p_eff, 0.0), float(p)))
+
+
+def _residual_ssr(ridge_model: RidgeCV, X_seed: np.ndarray, y_seed: np.ndarray) -> tuple[float, int]:
+    resid = np.asarray(y_seed, dtype=float).reshape(-1) - np.asarray(
+        ridge_model.predict(np.asarray(X_seed, dtype=float)), dtype=float
+    ).reshape(-1)
+    return float(np.sum(np.square(resid))), int(resid.size)
+
+
+def _ridge_residual_variance(ridge_model: RidgeCV, X_seed: np.ndarray, y_seed: np.ndarray) -> tuple[float, float]:
+    """
+    Degrees-of-freedom-corrected seed residual variance.
+
+    ``SSR / max(n - p_eff, 1)``, then floored at ``KALMAN_OBS_VARIANCE_FLOOR``.
+    Returns ``(variance, p_eff)``.
+    """
+    ssr, n = _residual_ssr(ridge_model, X_seed, y_seed)
+    p_eff = _ridge_effective_df(ridge_model, X_seed)
+    var = ssr / max(n - p_eff, 1.0)
+    return max(var, _obs_floor()), p_eff
+
+
+def _baseline_betas(ridge_model: RidgeCV) -> np.ndarray:
+    return np.insert(np.asarray(ridge_model.coef_, dtype=float), 0, float(ridge_model.intercept_))
+
+
+def _as_scalar_variance(cov) -> float:
+    arr = np.asarray(cov, dtype=float)
+    if arr.size != 1:
+        raise ValueError(f"EM observation covariance is not scalar, shape {arr.shape}")
+    val = float(np.squeeze(arr))
+    if not np.isfinite(val) or val < 0.0:
+        raise ValueError(f"EM observation covariance is not a finite variance: {val}")
+    return val
+
+
+def _em_observation_variance(
+    ridge_model: RidgeCV,
+    X_seed: np.ndarray,
+    y_seed: np.ndarray,
+    transition_variance: float,
+) -> float:
+    """
+    Fit observation covariance with pykalman EM on the seed window only.
+
+    ``X_seed`` / ``y_seed`` are the Ridge seed (first ``KALMAN_SEED_MONTHS``).
+    Callers pass history already cut at the as-of date, and this fit does not
+    see months after that seed.
+    """
+    X = np.asarray(X_seed, dtype=float)
+    if X.ndim == 1:
+        X = X.reshape(-1, 1)
+    y = np.asarray(y_seed, dtype=float).reshape(-1, 1)
+    n = int(y.shape[0])
+    baseline = _baseline_betas(ridge_model)
+    n_dim_state = int(baseline.shape[0])
+    if X.shape[0] != n:
+        raise ValueError(
+            f"EM seed window length mismatch: X has {X.shape[0]} rows, y has {n}"
+        )
+    X_with_const = np.hstack([np.ones((n, 1)), X])
+    observation_matrices = X_with_const.reshape(n, 1, n_dim_state)
+    init_var, _p_eff = _ridge_residual_variance(ridge_model, X, y.reshape(-1))
+    kf = KalmanFilter(
+        n_dim_obs=1,
+        n_dim_state=n_dim_state,
+        initial_state_mean=baseline,
+        initial_state_covariance=np.eye(n_dim_state) * 0.1,
+        transition_matrices=np.eye(n_dim_state),
+        observation_matrices=observation_matrices,
+        observation_covariance=np.array([[init_var]]),
+        transition_covariance=np.eye(n_dim_state) * float(transition_variance),
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", module=r"pykalman(\.|$)")
+        fitted = kf.em(
+            y,
+            n_iter=_EM_ITERATIONS,
+            em_vars=["observation_covariance"],
+        )
+    return max(_as_scalar_variance(fitted.observation_covariance), _obs_floor())
+
+
+def _observation_covariance(
+    ridge_model: RidgeCV,
+    X_seed: np.ndarray,
+    y_seed: np.ndarray,
+    transition_variance: float | None = None,
+) -> float:
     """
     Observation noise for the Kalman measurement equation.
 
     - ``fixed``: legacy constant (``KALMAN_OBS_VARIANCE_FIXED``, historically 5.0).
-    - ``ridge_residual``: residual variance of the RidgeCV seed fit, floored.
+    - ``ridge_residual``: ``SSR / max(n - p_eff, 1)`` on the seed window, floored.
+    - ``em``: pykalman EM observation covariance on that same seed window, floored.
+      A failed EM fit falls back to the ridge-residual variance.
     """
     mode = str(getattr(config, "KALMAN_OBS_VARIANCE_MODE", "ridge_residual")).lower()
     if mode == "fixed":
         return float(getattr(config, "KALMAN_OBS_VARIANCE_FIXED", 5.0))
-    if mode != "ridge_residual":
+    if mode == "ridge_residual":
+        var, _p_eff = _ridge_residual_variance(ridge_model, X_seed, y_seed)
+        return var
+    if mode != "em":
         raise ValueError(
-            f"Unknown KALMAN_OBS_VARIANCE_MODE={mode!r}; use 'ridge_residual' or 'fixed'."
+            f"Unknown KALMAN_OBS_VARIANCE_MODE={mode!r}; "
+            "use 'ridge_residual', 'fixed', or 'em'."
         )
-    resid = y_seed - ridge_model.predict(X_seed)
-    var = float(np.mean(np.square(resid)))
-    floor = float(getattr(config, "KALMAN_OBS_VARIANCE_FLOOR", 1e-6))
-    return max(var, floor)
+    if transition_variance is None:
+        transition_variance = float(getattr(config, "KALMAN_TRANSITION_VARIANCE", 1e-5))
+    try:
+        return _em_observation_variance(
+            ridge_model, X_seed, y_seed, transition_variance
+        )
+    except Exception as exc:  # noqa: BLE001 — one bad EM fit should not drop the name
+        var, _p_eff = _ridge_residual_variance(ridge_model, X_seed, y_seed)
+        print(
+            "⚠️ Warning: EM observation variance failed on the seed window "
+            f"({exc}). Using ridge residual variance {var:.6g}."
+        )
+        return var
 
 
-def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.DataFrame) -> dict:
+def average_abs_beta_change(states: pd.DataFrame) -> float:
+    """Mean absolute month-to-month change in factor betas (alpha excluded)."""
+    beta_cols = [c for c in states.columns if str(c).startswith("beta_")]
+    if len(states) < 2 or not beta_cols:
+        return 0.0
+    delta = states[beta_cols].diff().iloc[1:]
+    return float(np.mean(np.abs(delta.to_numpy(dtype=float))))
+
+
+def kalman_run_snapshot(profiles) -> dict | None:
+    """One regression pass: per-ticker noise and average |Δβ|, plus cross-section means."""
+    diag = getattr(profiles, "diagnostics", None)
+    if not isinstance(diag, dict):
+        return None
+    per = diag.get("per_ticker") or {}
+    if not per:
+        return None
+    noises = [float(row["obs_variance"]) for row in per.values()]
+    changes = [float(row["avg_abs_beta_change"]) for row in per.values()]
+    return {
+        "obs_variance_mode": diag.get("obs_variance_mode"),
+        "seed_months": diag.get("seed_months"),
+        "n_tickers": len(per),
+        "avg_obs_variance": float(np.mean(noises)),
+        "avg_month_to_month_beta_change": float(np.mean(changes)),
+        "per_ticker": per,
+    }
+
+
+def aggregate_kalman_snapshots(snapshots: list) -> dict | None:
+    """Collapse per-rebalance Kalman snapshots for summary.json."""
+    if not snapshots:
+        return None
+    noises = [float(s["avg_obs_variance"]) for s in snapshots]
+    changes = [float(s["avg_month_to_month_beta_change"]) for s in snapshots]
+    return {
+        "obs_variance_mode": snapshots[-1].get("obs_variance_mode"),
+        "seed_months": snapshots[-1].get("seed_months"),
+        "n_rebalances": len(snapshots),
+        "avg_obs_variance": float(np.mean(noises)),
+        "avg_month_to_month_beta_change": float(np.mean(changes)),
+        "per_rebalance": list(snapshots),
+    }
+
+
+def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.DataFrame) -> KalmanBetaProfiles:
     """
     Executes a Regularized Kalman Filter seeded by Ridge Regression
     to dynamically track ETF betas and alpha over time without collinearity collapse.
@@ -48,9 +277,12 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
 
     df_merged = etf_returns_df.join(factor_df, how="inner")
     results = {}
+    per_ticker: dict[str, dict] = {}
 
     factors = config.TARGET_FACTORS
     transition_variance = float(getattr(config, "KALMAN_TRANSITION_VARIANCE", 1e-5))
+    seed_months = _seed_months()
+    mode = str(getattr(config, "KALMAN_OBS_VARIANCE_MODE", "ridge_residual")).lower()
 
     for ticker in etf_returns_df.columns:
         cols_to_keep = [ticker, "RF"] + factors
@@ -62,8 +294,8 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
 
         df = df_merged[cols_to_keep].dropna().copy()
 
-        # Require at least 12 months of data to seed the Ridge baseline
-        if len(df) < 12:
+        # Seed Ridge and the noise estimate on the same opening window.
+        if len(df) < seed_months:
             continue
 
         df["excess_ret"] = df[ticker] - df["RF"]
@@ -73,9 +305,8 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
         y = df["excess_ret"].values
 
         # --- 1. RIDGE REGRESSION BASELINE (Collinearity Fix) ---
-        # Seed the model using the first 12 months to establish a structural anchor
-        X_seed = X[:12]
-        y_seed = y[:12]
+        X_seed = X[:seed_months]
+        y_seed = y[:seed_months]
 
         # RidgeCV automatically finds the best L2 penalty (alpha) to stabilize the betas
         ridge_model = RidgeCV(alphas=np.logspace(-4, 4, 100), fit_intercept=True).fit(
@@ -83,8 +314,17 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
         )
 
         # Combine the intercept (alpha) and the factor coefficients into our initial state vector
-        baseline_betas = np.insert(ridge_model.coef_, 0, ridge_model.intercept_)
-        observation_cov = _observation_covariance(ridge_model, X_seed, y_seed)
+        baseline_betas = _baseline_betas(ridge_model)
+        observation_cov = _observation_covariance(
+            ridge_model,
+            X_seed,
+            y_seed,
+            transition_variance=transition_variance,
+        )
+        if mode == "fixed":
+            p_eff = None
+        else:
+            p_eff = _ridge_effective_df(ridge_model, X_seed)
 
         # --- 2. KALMAN FILTER ESTIMATION ---
         n_dim_state = len(factors) + 1  # 1 Alpha + 6 Factors
@@ -119,19 +359,33 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
             kalman_states = pd.DataFrame(
                 state_means,
                 index=df.index,
-                columns=[
-                    "alpha",
-                    "beta_mkt",
-                    "beta_smb",
-                    "beta_hml",
-                    "beta_rmw",
-                    "beta_cma",
-                    "beta_wml",
-                ],
+                columns=_STATE_COLUMNS,
             )
 
             results[ticker] = kalman_states
+            per_ticker[str(ticker)] = {
+                "obs_variance": float(observation_cov),
+                "avg_abs_beta_change": average_abs_beta_change(kalman_states),
+                "p_eff": None if p_eff is None else float(p_eff),
+                "n_obs": int(seed_months),
+            }
         except Exception as e:
             print(f"⚠️ Warning: Could not converge Kalman Filter for {ticker} ({e}).")
 
-    return results
+    if per_ticker:
+        noises = [row["obs_variance"] for row in per_ticker.values()]
+        changes = [row["avg_abs_beta_change"] for row in per_ticker.values()]
+        print(
+            f"   Kalman noise ({mode}, seed={seed_months}m): "
+            f"n={len(per_ticker)} avg_obs_var={float(np.mean(noises)):.6g} "
+            f"avg_|d_beta|={float(np.mean(changes)):.6g}"
+        )
+
+    return KalmanBetaProfiles(
+        results,
+        diagnostics={
+            "obs_variance_mode": mode,
+            "seed_months": int(seed_months),
+            "per_ticker": per_ticker,
+        },
+    )

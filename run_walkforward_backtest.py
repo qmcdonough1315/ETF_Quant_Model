@@ -30,7 +30,11 @@ from modules.backtest_returns import (
     portfolio_period_detail,
 )
 from modules.data_ingestion import fetch_all_data, fetch_macro_vintages
-from modules.dynamic_beta_estimator import run_kalman_filter_regressions
+from modules.dynamic_beta_estimator import (
+    aggregate_kalman_snapshots,
+    kalman_run_snapshot,
+    run_kalman_filter_regressions,
+)
 from modules.factor_forecaster import generate_factor_forecasts
 from modules.fund_scorer import score_and_rank_funds
 from modules.point_in_time import ken_french_asof, macro_asof, universe_asof
@@ -186,6 +190,7 @@ def run_walkforward_backtest(
     bench_values = {bid: float(initial_capital) for bid in bench_specs}
     prev_weights: Optional[pd.Series] = None
     history: list[dict[str, Any]] = []
+    kalman_runs: list[dict[str, Any]] = []
 
     for i in range(0, len(rebalance_dates) - rebalance_step_months, rebalance_step_months):
         current_date = rebalance_dates[i]
@@ -210,6 +215,10 @@ def run_walkforward_backtest(
             try:
                 hist_candidates = hist_returns.loc[:, candidate_cols]
                 beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
+                snap = kalman_run_snapshot(beta_profiles)
+                if snap is not None:
+                    snap["rebalance_date"] = current_date.strftime("%Y-%m")
+                    kalman_runs.append(snap)
                 forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
                 top_picks_df, _top_betas_df, _scores_df = score_and_rank_funds(
                     beta_profiles,
@@ -416,6 +425,15 @@ def run_walkforward_backtest(
         f"total costs deducted={strat_summary['total_costs']:.4%} "
         f"@ {cost_bps_one_way:.1f} bps one-way"
     )
+    kalman_summary = aggregate_kalman_snapshots(kalman_runs)
+    if kalman_summary is not None:
+        print(
+            f"Kalman obs mode={kalman_summary['obs_variance_mode']} "
+            f"seed={kalman_summary['seed_months']}m | "
+            f"avg noise={kalman_summary['avg_obs_variance']:.6g} | "
+            f"avg month-to-month |Δβ|={kalman_summary['avg_month_to_month_beta_change']:.6g} "
+            f"over {kalman_summary['n_rebalances']} rebalance(s)"
+        )
     print(
         f"n_error_windows={n_error_windows} "
         "(failed rebalances excluded from Sharpe, drawdown, and turnover)"
@@ -463,6 +481,7 @@ def run_walkforward_backtest(
     results_df.attrs["start_date"] = start_date
     results_df.attrs["end_date"] = end_date
     results_df.attrs["n_error_windows"] = n_error_windows
+    results_df.attrs["kalman"] = kalman_summary
 
     if artifact_dir:
         _write_period_artifacts(Path(artifact_dir), period_id, results_df)
@@ -491,6 +510,7 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "benchmarks": results_df.attrs.get("benchmark_summaries"),
         "horizon_label": results_df.attrs.get("horizon_label"),
         "cost_bps_one_way": results_df.attrs.get("cost_bps_one_way"),
+        "kalman": results_df.attrs.get("kalman"),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)

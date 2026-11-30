@@ -145,11 +145,19 @@ HORIZON_VOL_LOOKBACK_MONTHS = 12
 # Ridge-seeded Kalman filter (modules/dynamic_beta_estimator.py)
 # Random-walk transition noise on the state (alpha + factor betas).
 KALMAN_TRANSITION_VARIANCE = 1e-5
-# Observation noise: "ridge_residual" uses each ticker's RidgeCV seed residual
-# variance (floored); "fixed" uses KALMAN_OBS_VARIANCE_FIXED (legacy = 5.0).
+# Observation noise on the seed window (never past the as-of date the caller passes):
+# - "ridge_residual" (default): SSR / max(n - p_eff, 1), floored. p_eff is the
+#   ridge effective degrees of freedom (trace of the hat matrix). If that trace
+#   cannot be computed, fall back to p = 7 (alpha + six TARGET_FACTORS).
+# - "fixed": KALMAN_OBS_VARIANCE_FIXED (legacy = 5.0).
+# - "em": pykalman EM observation covariance on the seed window only.
+# Default stays ridge_residual until a HOLD_OUT comparison reviews "em".
 KALMAN_OBS_VARIANCE_MODE = "ridge_residual"
 KALMAN_OBS_VARIANCE_FIXED = 5.0
 KALMAN_OBS_VARIANCE_FLOOR = 1e-6
+# Months used both to seed RidgeCV and to estimate observation noise.
+# Tickers with fewer months are skipped. 12 is the previous hard-coded length.
+KALMAN_SEED_MONTHS = 24
 
 # Ken French monthly factor files for calendar month T are typically published
 # early in T+1. At a month-end T decision, only factors through T-1 are known.

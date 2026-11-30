@@ -14,12 +14,15 @@ import pandas as pd
 from modules.databento_iv_bootstrap import (
     SOURCE,
     bootstrap_eod_backwards,
+    bootstrap_symbol_eod,
     cbbo_df_to_option_day,
     estimate_cost_report,
+    filled_atm_keys,
     heuristic_eod_cbbo_cost,
     heuristic_full_session_cbbo_cost,
     latest_weekday,
     parse_occ_symbol,
+    read_gap_requests,
     render_cost_markdown,
     run_bootstrap,
     trading_days,
@@ -571,3 +574,546 @@ def test_cli_overwrite_flag(monkeypatch):
     assert seen[0]["overwrite"] is False
     assert seen[1]["overwrite"] is True
     assert seen[0]["backwards"] is True
+    assert seen[0]["days_from_gaps"] is None
+    assert seen[0]["skip_existing"] is None
+
+
+class _Frame:
+    def __init__(self, frame: pd.DataFrame):
+        self._frame = frame
+
+    def to_df(self) -> pd.DataFrame:
+        return self._frame
+
+
+class FakeHistorical:
+    """Stand-in for databento.Historical. Tests must not open a real client."""
+
+    def __init__(self, cost_fn, range_fn):
+        self.metadata = self
+        self.timeseries = self
+        self.cost_calls: list[dict] = []
+        self.range_calls: list[dict] = []
+        self._cost_fn = cost_fn
+        self._range_fn = range_fn
+
+    def get_cost(self, **kwargs):
+        self.cost_calls.append(kwargs)
+        return self._cost_fn(kwargs)
+
+    def get_range(self, **kwargs):
+        self.range_calls.append(kwargs)
+        return self._range_fn(kwargs)
+
+
+def _forbid_real_client(monkeypatch) -> None:
+    monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("real Databento client constructed")
+
+    monkeypatch.setattr("modules.databento_iv_bootstrap._client", boom)
+
+
+def _patch_spots(monkeypatch, spots_by_ticker: dict) -> None:
+    monkeypatch.setattr(
+        "modules.databento_iv_bootstrap.spot_from_yfinance",
+        lambda ticker, *_args, **_kwargs: spots_by_ticker[ticker],
+    )
+
+
+def test_read_gap_requests_accepts_both_schemas(tmp_path):
+    both = tmp_path / "both.csv"
+    both.write_text(
+        "ticker,day,reason,symbol,date\n"
+        "SPY,2024-01-02,no trades,IGNORE,1999-01-01\n"
+        ",,,QQQ,2024-01-03\n"
+        "IWM,2024-01-04,x,NOPE,1999-01-01\n"
+        "spy,2024-01-02,dup,,\n"
+        ",not-a-date,,XLK,2024-02-01\n"
+    )
+    assert read_gap_requests(both) == [
+        ("SPY", date(2024, 1, 2)),
+        ("QQQ", date(2024, 1, 3)),
+        ("IWM", date(2024, 1, 4)),
+        ("XLK", date(2024, 2, 1)),
+    ]
+    symbol_date = tmp_path / "symbol_date.csv"
+    symbol_date.write_text("symbol,date\nxlk,2024-05-01\nXLK,2024-05-01\n")
+    assert read_gap_requests(symbol_date) == [("XLK", date(2024, 5, 1))]
+    gaps = tmp_path / "gaps.csv"
+    gaps.write_text("ticker,day,reason\nqqq,2024-06-03,no trades\n")
+    assert read_gap_requests(gaps) == [("QQQ", date(2024, 6, 3))]
+    bad = tmp_path / "bad.csv"
+    bad.write_text("foo,bar\n1,2\n")
+    try:
+        read_gap_requests(bad)
+    except SystemExit as exc:
+        assert "ticker and day" in str(exc)
+    else:
+        raise AssertionError("expected SystemExit")
+    have = tmp_path / "have.csv"
+    have.write_text(
+        "as_of_date,ticker,atm_iv\n"
+        "2024-01-02,spy,0\n"
+        "2024-01-03,QQQ,\n"
+        "2024-01-04,IWM,nan\n"
+    )
+    assert filled_atm_keys(have) == {("SPY", "2024-01-02")}
+
+
+def test_forward_retries_cost_and_writes_gap_reasons(tmp_path, monkeypatch):
+    """Forward mode retries get_cost and records why a day produced no row."""
+    _forbid_real_client(monkeypatch)
+    spots = {
+        date(2024, 1, 2): 100.0,
+        date(2024, 1, 4): 100.0,
+        date(2024, 1, 5): 100.0,
+        date(2024, 1, 8): 100.0,
+    }
+    monkeypatch.setattr(
+        "modules.databento_iv_bootstrap.spot_from_yfinance",
+        lambda *_args, **_kwargs: spots,
+    )
+    state = {"n": 0}
+    sleeps: list[float] = []
+    far = pd.DataFrame(
+        {
+            "symbol": ["SPY   241115C00500000", "SPY   241115P00500000"],
+            "bid_px_00": [1.0, 1.0],
+            "ask_px_00": [1.1, 1.1],
+        }
+    )
+
+    def cost_fn(_kwargs):
+        state["n"] += 1
+        if state["n"] <= 3:
+            raise RuntimeError("metadata down")
+        return 0.1
+
+    def range_fn(kwargs):
+        day = kwargs["start"].date()
+        if day == date(2024, 1, 8):
+            raise RuntimeError("gateway timeout")
+        if day == date(2024, 1, 4):
+            return _Frame(pd.DataFrame())
+        if day == date(2024, 1, 5):
+            return _Frame(far)
+        raise AssertionError(f"unexpected download {day}")
+
+    client = FakeHistorical(cost_fn, range_fn)
+    artifact = tmp_path / "atm_iv_databento.csv"
+    budget = [10.0]
+    rows = bootstrap_symbol_eod(
+        "SPY",
+        date(2024, 1, 2),
+        date(2024, 1, 8),
+        budget_remaining=budget,
+        pause_every=0,
+        client=client,
+        sleep=lambda delay: sleeps.append(delay),
+        checkpoint_path=artifact,
+    )
+    assert rows == []
+    assert sleeps == [1.0, 2.0]
+    assert [call["start"].date() for call in client.cost_calls] == [
+        date(2024, 1, 2),
+        date(2024, 1, 2),
+        date(2024, 1, 2),
+        date(2024, 1, 4),
+        date(2024, 1, 5),
+        date(2024, 1, 8),
+    ]
+    assert [call["symbols"] for call in client.cost_calls] == [["SPY.OPT"]] * 6
+    assert [call["start"].date() for call in client.range_calls] == [
+        date(2024, 1, 4),
+        date(2024, 1, 5),
+        date(2024, 1, 8),
+    ]
+    assert abs(budget[0] - 9.7) < 1e-9
+    gaps = pd.read_csv(tmp_path / "atm_iv_databento.gaps.csv")
+    assert list(gaps.columns) == ["ticker", "day", "reason"]
+    assert list(zip(gaps["ticker"], gaps["day"], gaps["reason"])) == [
+        ("SPY", "2024-01-02", "API error: metadata down"),
+        ("SPY", "2024-01-03", "spot missing"),
+        ("SPY", "2024-01-04", "no trades"),
+        ("SPY", "2024-01-05", "no strikes near spot"),
+        ("SPY", "2024-01-08", "API error: gateway timeout"),
+    ]
+
+
+def test_forward_missing_api_key_stops_after_one_day(tmp_path, monkeypatch):
+    """A missing key is retried, recorded, and does not walk the rest of the window."""
+    monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "modules.databento_iv_bootstrap.spot_from_yfinance",
+        lambda *_args, **_kwargs: {date(2024, 1, 2): 100.0, date(2024, 1, 3): 100.0},
+    )
+    sleeps: list[float] = []
+    artifact = tmp_path / "atm_iv.csv"
+    rows = bootstrap_symbol_eod(
+        "SPY",
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+        budget_remaining=[10.0],
+        pause_every=0,
+        sleep=lambda delay: sleeps.append(delay),
+        checkpoint_path=artifact,
+    )
+    assert rows == []
+    assert sleeps == [1.0, 2.0]
+    gaps = pd.read_csv(tmp_path / "atm_iv.gaps.csv")
+    assert list(gaps["day"]) == ["2024-01-02"]
+    assert str(gaps["reason"].iloc[0]).startswith("API error:")
+    assert "DATABENTO_API_KEY is not set" in str(gaps["reason"].iloc[0])
+
+
+def test_skip_existing_does_not_request_filled_days(tmp_path, monkeypatch):
+    _forbid_real_client(monkeypatch)
+    artifact = tmp_path / "atm_iv.csv"
+    artifact.write_text(
+        "as_of_date,ticker,atm_iv,dte,call_iv,put_iv,spot,"
+        "call_strike,put_strike,call_mid,put_mid,source\n"
+        "2024-01-02,SPY,0.18,30,0.18,0.18,100,100,100,1,1,prior\n"
+        "2024-01-03,QQQ,,30,,,,,1,1,prior\n"
+    )
+    gaps = tmp_path / "gaps.csv"
+    gaps.write_text(
+        "ticker,day,reason\n"
+        "SPY,2024-01-02,missing\n"
+        "SPY,2024-01-03,missing\n"
+        "QQQ,2024-01-03,missing\n"
+        "SPY,2024-01-03,duplicate\n"
+    )
+    requested: list[tuple[str, date]] = []
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        requested.append((ticker, day))
+        return _atm_row(ticker, day, spot, iv=0.22)
+
+    client = FakeHistorical(
+        lambda _kwargs: 0.1,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("download")),
+    )
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    _patch_spots(
+        monkeypatch,
+        {
+            "SPY": {date(2024, 1, 2): 100.0, date(2024, 1, 3): 100.0},
+            "QQQ": {date(2024, 1, 3): 200.0},
+        },
+    )
+    run_bootstrap(
+        ["SPY", "QQQ", "IWM"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=1.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+        skip_existing=artifact,
+        client=client,
+        sleep=lambda _delay: None,
+    )
+    assert requested == [("SPY", date(2024, 1, 3)), ("QQQ", date(2024, 1, 3))]
+    assert [(call["symbols"], call["start"].date()) for call in client.cost_calls] == [
+        (["SPY.OPT"], date(2024, 1, 3)),
+        (["QQQ.OPT"], date(2024, 1, 3)),
+    ]
+    assert client.range_calls == []
+    rows = _indexed_rows(artifact)
+    assert abs(float(rows[("2024-01-02", "SPY")].atm_iv) - 0.18) < 1e-9
+    assert rows[("2024-01-02", "SPY")].source == "prior"
+    assert abs(float(rows[("2024-01-03", "SPY")].atm_iv) - 0.22) < 1e-9
+    assert rows[("2024-01-03", "SPY")].source == SOURCE
+    assert rows[("2024-01-03", "QQQ")].source == SOURCE
+    assert not (tmp_path / "atm_iv.gaps.csv").exists()
+
+
+def test_permanent_gap_reasons_are_not_requested_again(tmp_path, monkeypatch):
+    """Empty-chain and holiday rows stay unbought. An API error is retried once."""
+    _forbid_real_client(monkeypatch)
+    requested: list[tuple[str, date]] = []
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        requested.append((ticker, day))
+        return _atm_row(ticker, day, spot, iv=0.25)
+
+    client = FakeHistorical(
+        lambda _kwargs: 0.1,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("atm is patched")),
+    )
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    _patch_spots(
+        monkeypatch,
+        {
+            "SPY": {date(2024, 1, 2): 100.0, date(2024, 1, 3): 100.0},
+            "QQQ": {date(2024, 1, 3): 200.0},
+            "IWM": {date(2024, 1, 4): 50.0},
+            "XLK": {date(2024, 1, 5): 80.0},
+            "XLF": {date(2024, 1, 8): 40.0},
+        },
+    )
+    gaps = tmp_path / "gaps.csv"
+    gaps.write_text(
+        "ticker,day,reason\n"
+        "SPY,2024-01-02,no trades\n"
+        "SPY,2024-01-03,no strikes near spot\n"
+        "QQQ,2024-01-03,spot missing\n"
+        "IWM,2024-01-04,no ATM IV row\n"
+        "XLK,2024-01-05,API error: timeout\n"
+        "XLF,2024-01-08,\n"
+    )
+    artifact = tmp_path / "book.csv"
+    run_bootstrap(
+        ["SPY"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=5.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+        client=client,
+        sleep=lambda _delay: None,
+    )
+    assert requested == [("XLK", date(2024, 1, 5)), ("XLF", date(2024, 1, 8))]
+    assert [call["start"].date() for call in client.cost_calls] == [
+        date(2024, 1, 5),
+        date(2024, 1, 8),
+    ]
+    assert client.range_calls == []
+
+
+def test_explicit_days_budget_stops_the_run(tmp_path, monkeypatch):
+    """A wide --start/--end must not price the gaps file, and --budget stops it."""
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    monkeypatch.setenv("DATABENTO_API_KEY", "test-not-real")
+    requested: list[tuple[str, date]] = []
+    client = FakeHistorical(
+        lambda _kwargs: 0.6,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("download")),
+    )
+    opened: list[str] = []
+
+    def fake_open(api_key=None):
+        opened.append(api_key)
+        return client
+
+    monkeypatch.setattr("modules.databento_iv_bootstrap._client", fake_open)
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        requested.append((ticker, day))
+        return _atm_row(ticker, day, spot)
+
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    spots = {
+        date(2024, 1, 2): 100.0,
+        date(2024, 1, 3): 100.0,
+        date(2024, 1, 4): 100.0,
+    }
+    monkeypatch.setattr(
+        "modules.databento_iv_bootstrap.spot_from_yfinance",
+        lambda *_args, **_kwargs: spots,
+    )
+    gaps = tmp_path / "gaps.csv"
+    gaps.write_text(
+        "symbol,date\nSPY,2024-01-02\nSPY,2024-01-03\nQQQ,2024-01-04\n"
+    )
+    artifact = tmp_path / "out.csv"
+    run_bootstrap(
+        ["XLK", "XLF"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=1.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+    )
+    assert opened == ["test-not-real"]
+    assert [call["start"].date() for call in client.cost_calls] == [
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+    ]
+    assert requested == [("SPY", date(2024, 1, 2))]
+    assert client.range_calls == []
+    assert set(_indexed_rows(artifact)) == {("2024-01-02", "SPY")}
+    assert not (tmp_path / "out.gaps.csv").exists()
+
+
+def test_explicit_days_failed_day_is_in_the_gaps_csv(tmp_path, monkeypatch):
+    _forbid_real_client(monkeypatch)
+    requested: list[tuple[str, date]] = []
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        requested.append((ticker, day))
+        if day == date(2024, 1, 2):
+            raise RuntimeError("gateway timeout")
+        return _atm_row(ticker, day, spot, iv=0.3)
+
+    client = FakeHistorical(
+        lambda _kwargs: 0.1,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("atm is patched")),
+    )
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    _patch_spots(
+        monkeypatch,
+        {
+            "SPY": {date(2024, 1, 2): 100.0},
+            "QQQ": {date(2024, 1, 3): 200.0},
+        },
+    )
+    gaps = tmp_path / "in.csv"
+    gaps.write_text("ticker,day,reason\nSPY,2024-01-02,old\nQQQ,2024-01-03,old\n")
+    artifact = tmp_path / "book.csv"
+    run_bootstrap(
+        ["SPY"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=5.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+        client=client,
+        sleep=lambda _delay: None,
+    )
+    assert requested == [("SPY", date(2024, 1, 2)), ("QQQ", date(2024, 1, 3))]
+    assert [call["start"].date() for call in client.cost_calls] == [
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+    ]
+    got = pd.read_csv(tmp_path / "book.gaps.csv")
+    assert list(got.columns) == ["ticker", "day", "reason"]
+    assert list(zip(got["ticker"], got["day"], got["reason"])) == [
+        ("SPY", "2024-01-02", "API error: gateway timeout"),
+    ]
+    kept = _indexed_rows(artifact)
+    assert set(kept) == {("2024-01-03", "QQQ")}
+    assert kept[("2024-01-03", "QQQ")].source == SOURCE
+
+
+def test_explicit_days_merge_on_as_of_and_ticker_unless_overwrite(tmp_path, monkeypatch):
+    _forbid_real_client(monkeypatch)
+
+    def fake_atm(ticker, day, spot, api_key=None, **_kwargs):
+        return _atm_row(ticker, day, spot, iv=0.2)
+
+    client = FakeHistorical(
+        lambda _kwargs: 0.05,
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("atm is patched")),
+    )
+    monkeypatch.setattr("modules.databento_iv_bootstrap._atm_row_for_day", fake_atm)
+    _patch_spots(monkeypatch, {"SPY": {date(2024, 1, 2): 100.0}})
+    header = (
+        "as_of_date,ticker,atm_iv,dte,call_iv,put_iv,spot,"
+        "call_strike,put_strike,call_mid,put_mid,source\n"
+        "2024-01-02,spy,0.11,30,0.11,0.11,100,100,100,1,1,prior\n"
+        "2024-01-04,SPY,0.15,30,0.15,0.15,100,100,100,1,1,prior\n"
+    )
+    merged = tmp_path / "merged.csv"
+    replaced = tmp_path / "replaced.csv"
+    merged.write_text(header)
+    replaced.write_text(header)
+    gaps = tmp_path / "g.csv"
+    gaps.write_text("ticker,day,reason\nSPY,2024-01-02,x\n")
+    common = dict(
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=5.0,
+        days_from_gaps=gaps,
+        client=client,
+        sleep=lambda _delay: None,
+    )
+    run_bootstrap(["SPY"], artifact_path=merged, overwrite=False, **common)
+    run_bootstrap(["SPY"], artifact_path=replaced, overwrite=True, **common)
+    kept = _indexed_rows(merged)
+    assert set(kept) == {("2024-01-02", "SPY"), ("2024-01-04", "SPY")}
+    assert abs(float(kept[("2024-01-02", "SPY")].atm_iv) - 0.2) < 1e-9
+    assert kept[("2024-01-02", "SPY")].source == SOURCE
+    assert abs(float(kept[("2024-01-04", "SPY")].atm_iv) - 0.15) < 1e-9
+    assert kept[("2024-01-04", "SPY")].source == "prior"
+    only_new = _indexed_rows(replaced)
+    assert set(only_new) == {("2024-01-02", "SPY")}
+    assert only_new[("2024-01-02", "SPY")].source == SOURCE
+
+
+def test_empty_gaps_file_does_not_call_databento(tmp_path, monkeypatch):
+    _forbid_real_client(monkeypatch)
+    gaps = tmp_path / "g.csv"
+    gaps.write_text("ticker,day,reason\n")
+    client = FakeHistorical(
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("cost")),
+        lambda _kwargs: (_ for _ in ()).throw(AssertionError("download")),
+    )
+    artifact = tmp_path / "missing.csv"
+    out = run_bootstrap(
+        ["SPY"],
+        start=date(2019, 11, 10),
+        end=date(2025, 11, 10),
+        budget_usd=1.0,
+        artifact_path=artifact,
+        days_from_gaps=gaps,
+        client=client,
+    )
+    assert out.empty
+    assert not artifact.exists()
+    assert client.cost_calls == []
+
+
+def test_cli_forwards_days_from_gaps_and_skip_existing(monkeypatch, tmp_path):
+    mod = _load_runner()
+    seen: list[dict] = []
+    monkeypatch.setattr(mod, "run_bootstrap", lambda *_args, **kwargs: seen.append(kwargs))
+    gaps = tmp_path / "g.csv"
+    have = tmp_path / "have.csv"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_databento_iv_bootstrap.py",
+            "--tickers",
+            "SPY",
+            "--start",
+            "2024-01-02",
+            "--end",
+            "2024-01-05",
+            "--days-from-gaps",
+            str(gaps),
+            "--skip-existing",
+            str(have),
+        ],
+    )
+    mod.main()
+    assert seen[0]["days_from_gaps"] == gaps
+    assert seen[0]["skip_existing"] == have
+    assert seen[0]["overwrite"] is False
+
+
+def test_cli_cost_only_gaps_does_not_download(monkeypatch, tmp_path, capsys):
+    mod = _load_runner()
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("download")
+
+    monkeypatch.setattr(mod, "run_bootstrap", boom)
+    monkeypatch.setattr(mod, "run_cost_estimate", boom)
+    gaps = tmp_path / "g.csv"
+    gaps.write_text("ticker,day,reason\nSPY,2024-01-02,x\nQQQ,2024-01-03,y\n")
+    have = tmp_path / "have.csv"
+    have.write_text("as_of_date,ticker,atm_iv\n2024-01-02,SPY,0.2\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_databento_iv_bootstrap.py",
+            "--cost-only",
+            "--days-from-gaps",
+            str(gaps),
+            "--skip-existing",
+            str(have),
+            "--budget",
+            "125",
+        ],
+    )
+    mod.main()
+    out = capsys.readouterr().out
+    assert "1 ticker-days" in out
+    assert "1 already had atm_iv" in out
+    assert "estimate" in out

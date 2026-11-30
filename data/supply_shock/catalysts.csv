@@ -1,0 +1,19 @@
+catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path
+mofcom_ga_ge_sb,1,statutory_regulatory,End of China Ga/Ge/Sb US-export suspension,2026-11-27,2026-11-19,superseded,mofcom_ga_ge_sb:2,0,,REMX,Gallium;Germanium;Antimony;VNP.TO;UAMY,data/supply_shock/sources/tracked-bottlenecks-watch.md
+bls_nov_payrolls,1,corporate_macro,November payrolls,2026-12-04,2026-11-29,active,,0,,SHY,BLS,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+ferc_isone_er27_484,1,statutory_regulatory,FERC comment deadline on ISO-NE large-load filing ER27-484,2026-12-04,2026-11-27,active,,0,,GRID;XLU,ISO-NE;PJM,data/supply_shock/sources/tracked-bottlenecks-watch.md
+broadcom_fq4,1,corporate_macro,Broadcom FQ4 results,2026-12-09,2026-11-29,active,,0,,SMH;SOXX;XLK,AVGO,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+fomc_dec_2026,1,corporate_macro,FOMC rate decision,2026-12-09,2026-11-29,active,,0,,SHY;IEF,FOMC,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+ercot_batch_zero,1,statutory_regulatory,ERCOT Batch Zero eligibility report filed with PUCT,2026-12-10,2026-11-27,active,,0,,SRVR;GRID,EQIX;DLR;ERCOT,data/supply_shock/sources/tracked-bottlenecks-watch.md
+bls_nov_cpi,1,corporate_macro,November CPI,2026-12-10,2026-11-29,active,,0,,SHY;IEF,BLS,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+micron_fq1,1,corporate_macro,Micron FQ1 results on HBM contract coverage and pricing,2026-12-17,2026-11-29,active,,0,,SMH;SOXX,MU,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+puct_batch_zero,1,statutory_regulatory,PUCT discussion of the ERCOT Batch Zero report,2026-12-17,2026-11-27,active,,0,,SRVR;GRID,PUCT;EQIX;DLR,data/supply_shock/sources/tracked-bottlenecks-watch.md
+bea_gdp_q3_third,1,corporate_macro,Q3 GDP third estimate,2026-12-23,2026-11-29,active,,0,,IEF;TLT,BEA,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+doe_eo_14421,1,statutory_regulatory,DOE implementing rules under EO 14421,2026-12-24,2026-11-27,active,,0,,GRID;PAVE;XLI,GEV;ETN;VRT,data/supply_shock/sources/tracked-bottlenecks-watch.md
+mofcom_rare_earth_no58,1,statutory_regulatory,End of China rare-earth battery and superhard suspension and the US-China truce,2027-01-10,2026-11-27,active,,0,,REMX;LIT,MP;LYC.AX;Dy;Tb,data/supply_shock/sources/tracked-bottlenecks-watch.md
+pentagon_china_magnet_ban,1,statutory_regulatory,Pentagon ban on China-linked NdFeB/SmCo magnets,2027-01-10,2026-11-29,active,,0,,REMX,MP;NdFeB;SmCo,data/supply_shock/sources/weekly-2026-11-29-catalysts.md
+texas_legislature,1,statutory_regulatory,Texas Legislature convenes under a data-center moratorium pledge,2027-01-12,2026-11-27,active,,0,,SRVR,Texas Legislature,data/supply_shock/sources/tracked-bottlenecks-watch.md
+bis_ifr_comment,1,statutory_regulatory,BIS IFR comment deadline,2027-01-19,2026-11-19,active,,0,,SMH;SOXX,BIS,data/supply_shock/sources/tracked-bottlenecks-watch.md
+texas_inauguration,1,statutory_regulatory,Texas governor-elect inauguration under a data-center moratorium pledge,2027-01-19,2026-11-27,active,,0,,SRVR,Hinojosa,data/supply_shock/sources/tracked-bottlenecks-watch.md
+mofcom_ga_ge_sb,2,statutory_regulatory,End of China extended Ga/Ge/Sb US-export suspension,2027-01-27,2026-11-24,active,,1,3,REMX,Gallium;Germanium;Antimony;VNP.TO;UAMY,data/supply_shock/sources/tracked-bottlenecks-watch.md
+bis_ifr_90day_licence,1,statutory_regulatory,BIS 90-day licence deadline for covered data-center customers,2027-02-17,2026-11-19,active,,0,,SMH;SOXX,BIS,data/supply_shock/sources/tracked-bottlenecks-watch.md

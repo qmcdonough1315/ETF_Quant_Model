@@ -48,6 +48,11 @@ ET = ZoneInfo("America/New_York")
 DEFAULT_BUDGET_USD = 125.0
 DEFAULT_START = date(2019, 11, 10)
 DEFAULT_END = date(2025, 11, 10)
+# Repo-relative. Callers that pass no artifact write the markdown and the
+# JSON sidecar under data/option_iv_history/ from the repo root.
+DEFAULT_COST_ESTIMATE_PATH = Path(
+    "data/option_iv_history/databento_iv_cost_estimate.md"
+)
 # Last 10 minutes of RTH — EOD NBBO proxy (aligns to Databento 10-minute cost boundaries).
 EOD_START_ET = time(15, 50)
 EOD_END_ET = time(16, 0)
@@ -1357,7 +1362,7 @@ def run_cost_estimate(
         tickers, start=start, end=end, budget_usd=budget_usd
     )
     md = render_cost_markdown(report)
-    out = artifact or Path("/opt/cursor/artifacts/databento_iv_cost_estimate.md")
+    out = artifact or DEFAULT_COST_ESTIMATE_PATH
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md)
     json_path = out.with_suffix(".json")

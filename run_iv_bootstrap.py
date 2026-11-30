@@ -6,6 +6,7 @@ Requires:
   THETADATA_API_KEY
 Optional:
   SUPABASE_URL, SUPABASE_KEY  (upsert into option_iv_history)
+  FRED_API_KEY  (DTB3 + trailing dividend; missing key keeps r=0 and q=0)
 
 Usage:
   python run_iv_bootstrap.py

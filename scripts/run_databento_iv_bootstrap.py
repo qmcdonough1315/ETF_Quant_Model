@@ -6,7 +6,12 @@ reduce to ATM ~30 DTE IV, write option_iv_history-compatible CSV.
 Safety: estimates cost first and refuses to run if estimate > --budget unless
 --force or --backwards. Live pulls still stop when get_cost exhausts --budget.
 An existing --artifact is merged (newest as_of_date+ticker wins) unless
---overwrite. Requires DATABENTO_API_KEY for live pulls.
+--overwrite. Requires DATABENTO_API_KEY for live pulls. --upsert stays off
+unless passed.
+
+When FRED_API_KEY is set, run_bootstrap passes the DTB3 rate map and each
+ticker's trailing twelve-month dividend yield through to pick_atm_iv_for_day.
+When the key is missing, the job warns and keeps r=0 and q=0.
 
 Example:
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --cost-only

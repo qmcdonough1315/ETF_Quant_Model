@@ -60,6 +60,8 @@ jobs:
           THETADATA_API_KEY: ${{ secrets.THETADATA_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # Optional. Empty secret → refresh warns and keeps r=0. Value is never printed.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           DAYS: ${{ github.event.inputs.days || '5' }}
         run: |
           if [ -z "${THETADATA_API_KEY:-}" ]; then

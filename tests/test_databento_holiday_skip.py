@@ -68,7 +68,7 @@ def test_symbol_eod_skips_holiday_before_cost():
         costed.append((symbols[0], start.date()))
         return 0.25
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         pulled.append(day)
         return _row(ticker, day, spot)
 
@@ -107,7 +107,7 @@ def test_backwards_skips_holiday_and_ticker_without_spot_before_cost():
         costed.append((symbols[0], start.date()))
         return 0.25
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         pulled.append((ticker, day))
         return _row(ticker, day, spot)
 

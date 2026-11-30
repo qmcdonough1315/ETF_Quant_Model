@@ -182,7 +182,7 @@ def test_backwards_is_day_major_and_stops_on_budget():
         # $0.40 per ticker EOD window — one full day (2 tickers) fits $1, second does not.
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         from modules.thetadata_iv_bootstrap import AtmIvRow
 
         pulled.append((ticker, day))
@@ -287,7 +287,7 @@ def test_get_cost_retries_with_backoff_then_continues():
             raise RuntimeError("rate limit")
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         return _atm_row(ticker, day, spot)
 
     rows = _run_backwards(
@@ -319,7 +319,7 @@ def test_get_cost_failure_stops_and_reports_last_completed_day(capsys):
             raise RuntimeError("metadata down")
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         pulled.append((ticker, day))
         return _atm_row(ticker, day, spot)
 
@@ -356,7 +356,7 @@ def test_partial_day_is_not_completed_and_writes_gaps(tmp_path, capsys):
     def fake_cost(**_kwargs):
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         if ticker == "QQQ" and day == date(2024, 1, 5):
             raise RuntimeError("download failed")
         if ticker == "QQQ" and day == date(2024, 1, 4):
@@ -423,7 +423,7 @@ def test_checkpoint_merges_existing_artifact_keeping_newest(tmp_path):
     def fake_cost(**_kwargs):
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         return _atm_row(ticker, day, spot, iv=0.2)
 
     # $1 fits one aligned day (2 × $0.40) and stops before 2024-01-04.
@@ -459,7 +459,7 @@ def test_overwrite_replaces_existing_artifact(tmp_path):
     def fake_cost(**_kwargs):
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         return _atm_row(ticker, day, spot, iv=0.2)
 
     _run_backwards(
@@ -481,6 +481,7 @@ def test_overwrite_replaces_existing_artifact(tmp_path):
 def test_run_bootstrap_final_write_merges_and_overwrite_replaces(tmp_path, monkeypatch):
     """The post-loop artifact write must not drop rows the checkpoint merged."""
     monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
     start, end = date(2024, 1, 2), date(2024, 1, 5)
     tickers = ["SPY", "QQQ"]
     spots = _spots_for(tickers, start, end)
@@ -488,7 +489,7 @@ def test_run_bootstrap_final_write_merges_and_overwrite_replaces(tmp_path, monke
     def fake_cost(**_kwargs):
         return 0.4
 
-    def fake_atm(ticker, day, spot, api_key=None):
+    def fake_atm(ticker, day, spot, api_key=None, **_pricing):
         return _atm_row(ticker, day, spot, iv=0.2)
 
     merged = tmp_path / "merged.csv"

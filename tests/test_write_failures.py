@@ -58,6 +58,7 @@ class _FakeTheta:
 
 def _patch_theta(monkeypatch):
     monkeypatch.setenv("THETADATA_API_KEY", "theta-test-key")
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
     monkeypatch.setattr(
         "modules.thetadata_iv_bootstrap.ThetaIvBootstrapper",
         _FakeTheta,
@@ -175,6 +176,7 @@ def test_thetadata_skips_upsert_when_not_requested(monkeypatch, tmp_path):
 
 def test_databento_upsert_failure_writes_csv_then_raises(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("DATABENTO_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
     monkeypatch.setenv("SUPABASE_KEY", "service-role-secret")
     day = date(2024, 1, 5)
     artifact = tmp_path / "databento.csv"
@@ -197,7 +199,7 @@ def test_databento_upsert_failure_writes_csv_then_raises(monkeypatch, tmp_path, 
         return_value=0.1,
     ), patch(
         "modules.databento_iv_bootstrap._atm_row_for_day",
-        side_effect=lambda ticker, day, spot, api_key=None: _atm(ticker, day),
+        side_effect=lambda ticker, day, spot, api_key=None, **_kwargs: _atm(ticker, day),
     ):
         with pytest.raises(OptionIvUpsertError, match="option_iv_history upsert failed"):
             databento_run_bootstrap(

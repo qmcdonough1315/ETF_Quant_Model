@@ -80,3 +80,15 @@ select
     else null
   end as iv_rank
 from windowed;
+
+-- ETF-H1 pricing columns.
+-- Quinn: apply this migration in the Supabase SQL editor before any upsert
+-- that writes rate, dividend_yield, or iv_pricing. CI does not run this file.
+-- Do not execute it against the live database from a repo script. The unique
+-- key stays (as_of_date, ticker, source).
+-- iv_pricing is 'r0q0' (legacy zero rate and dividend) or 'dtb3_ttm'
+-- (FRED DTB3 on or before as_of_date, trailing twelve-month dividend yield).
+alter table public.option_iv_history
+  add column if not exists rate double precision,
+  add column if not exists dividend_yield double precision,
+  add column if not exists iv_pricing text;

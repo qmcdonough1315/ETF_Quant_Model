@@ -28,12 +28,15 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from modules.black_scholes_iv import implied_volatility, mid_price
+from modules.black_scholes_iv import mid_price
+from modules.dividend_yield import DividendYield, resolve_dividend_yield
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 from modules.thetadata_iv_bootstrap import (
     AtmIvRow,
+    load_iv_pricing_inputs,
     pick_atm_iv_for_day,
     rows_to_frame,
+    stamp_atm_row,
     upsert_supabase,
     write_artifact,
 )
@@ -665,26 +668,22 @@ def _atm_row_for_day(
     spot: float,
     *,
     api_key: Optional[str] = None,
+    rate_by_date: Optional[dict[date, float]] = None,
+    dividend_yield: DividendYield = 0.0,
 ) -> Optional[AtmIvRow]:
     cbbo = download_eod_cbbo_day(ticker, day, api_key=api_key)
     opt_day = cbbo_df_to_option_day(cbbo)
-    picked = pick_atm_iv_for_day(opt_day, spot, day)
+    q = resolve_dividend_yield(ticker, day, dividend_yield)
+    picked = pick_atm_iv_for_day(
+        opt_day,
+        spot,
+        day,
+        dividend_yield=q,
+        rate_by_date=rate_by_date,
+    )
     if picked is None:
         return None
-    return AtmIvRow(
-        as_of_date=picked.as_of_date,
-        ticker=ticker,
-        atm_iv=picked.atm_iv,
-        dte=picked.dte,
-        call_iv=picked.call_iv,
-        put_iv=picked.put_iv,
-        spot=picked.spot,
-        call_strike=picked.call_strike,
-        put_strike=picked.put_strike,
-        call_mid=picked.call_mid,
-        put_mid=picked.put_mid,
-        source=SOURCE,
-    )
+    return stamp_atm_row(picked, ticker, source=SOURCE)
 
 
 def _charge_day_cost(
@@ -725,6 +724,8 @@ def bootstrap_symbol_eod(
     api_key: Optional[str] = None,
     budget_remaining: Optional[list[float]] = None,
     pause_every: int = 20,
+    rate_by_date: Optional[dict[date, float]] = None,
+    dividend_yield: DividendYield = 0.0,
 ) -> list[AtmIvRow]:
     """
     Download EOD CBBO windows day-by-day (oldest→newest) and reduce to ATM IV.
@@ -749,7 +750,14 @@ def bootstrap_symbol_eod(
                 ticker, day, budget_remaining, api_key=api_key
             ):
                 break
-            row = _atm_row_for_day(ticker, day, spot, api_key=api_key)
+            row = _atm_row_for_day(
+                ticker,
+                day,
+                spot,
+                api_key=api_key,
+                rate_by_date=rate_by_date,
+                dividend_yield=dividend_yield,
+            )
             if row is not None:
                 rows.append(row)
         except Exception as exc:  # noqa: BLE001
@@ -824,6 +832,8 @@ def bootstrap_eod_backwards(
     checkpoint_path: Optional[Path] = None,
     overwrite: bool = False,
     sleep: Optional[Callable[[float], None]] = None,
+    rate_by_date: Optional[dict[date, float]] = None,
+    dividend_yield: DividendYield = 0.0,
 ) -> list[AtmIvRow]:
     """
     Fill EOD ATM IV newest→oldest, day-major across tickers.
@@ -926,6 +936,8 @@ def bootstrap_eod_backwards(
                     day,
                     spots_by_ticker[ticker][day],
                     api_key=api_key,
+                    rate_by_date=rate_by_date,
+                    dividend_yield=dividend_yield,
                 )
             except Exception as exc:  # noqa: BLE001
                 print(f"[databento-iv] {ticker} {day} failed: {exc}")
@@ -1027,6 +1039,9 @@ def run_bootstrap(
             "backwards mode will stop when live get_cost exhausts the budget."
         )
 
+    rate_by_date, dividend_for = load_iv_pricing_inputs(start, end)
+    dividend_yield: DividendYield = dividend_for if dividend_for is not None else 0.0
+
     budget = [float(budget_usd)]
     out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
     if backwards:
@@ -1041,6 +1056,8 @@ def run_bootstrap(
             budget_remaining=budget,
             checkpoint_path=out,
             overwrite=overwrite,
+            rate_by_date=rate_by_date,
+            dividend_yield=dividend_yield,
         )
     else:
         all_rows = []
@@ -1050,7 +1067,12 @@ def run_bootstrap(
                 f"(budget left ${budget[0]:.2f})"
             )
             rows = bootstrap_symbol_eod(
-                ticker, start, end, budget_remaining=budget
+                ticker,
+                start,
+                end,
+                budget_remaining=budget,
+                rate_by_date=rate_by_date,
+                dividend_yield=dividend_yield,
             )
             all_rows.extend(rows)
             write_merged_artifact(

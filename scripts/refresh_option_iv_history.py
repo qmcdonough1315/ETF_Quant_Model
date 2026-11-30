@@ -5,6 +5,11 @@ Append recent EOD ATM IV into option_iv_history (Wave E / #8).
 Uses ThetaData free-tier EOD via modules.thetadata_iv_bootstrap — no demo IV.
 Default window: last --days calendar days through last settled EOD date.
 
+When FRED_API_KEY is set, run_bootstrap prices each session with the DTB3 print
+on or before that day and the ticker's trailing twelve-month dividend yield.
+When the key is missing, the job warns and keeps r=0 and q=0. The key is not
+printed.
+
 Examples:
   PYTHONPATH=. python3 scripts/refresh_option_iv_history.py --days 7
   PYTHONPATH=. python3 scripts/refresh_option_iv_history.py --tickers XLRE --days 30

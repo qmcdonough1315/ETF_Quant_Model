@@ -1,0 +1,21 @@
+ticker,contracted_test,moat_test,value_added_test,balance_sheet_credit_test,spot_revenue_share_est,demand_segment,marky_verdict,gate_inputs_asof,source_path
+MU,pass,pass,pass,pass,,AI memory (contracted),Pass,2026-11-29,markets/weekly/2026-11-29.md
+000660.KS / 005930.KS,unverified,pass,pass,unverified,,AI memory (contracted),Pass (partly unverified),2026-11-29,markets/weekly/2026-11-29.md
+SNDK / WDC,fail,mixed,fail,pass,,AI memory (spot),Fail: spot trap,2026-11-29,markets/weekly/2026-11-29.md
+DELL / HPE,fail,fail,fail,unverified,,AI servers,Fail on value capture,2026-11-29,markets/weekly/2026-11-29.md
+4062.T / 3037.TW / 3189.TW,pass,pass,pass,unverified,,AI packaging,"Pass, watch 2028",2026-11-29,markets/weekly/2026-11-29.md
+AVGO,pass,pass,pass,pass,,Custom silicon,"Pass, customer concentration",2026-11-29,markets/weekly/2026-11-29.md
+COHR,unverified,pass,pass,mixed,,Optics,Mixed,2026-11-29,markets/weekly/2026-11-29.md
+AXTI,unverified,mixed,mixed,unverified,,Optics,Fail: trap risk,2026-11-29,markets/weekly/2026-11-29.md
+GEV / ENR.DE,pass,pass,pass,pass,,Power,Pass,2026-11-29,markets/weekly/2026-11-29.md
+EQIX / DLR,pass,unverified,pass,pass,,Siting,Pass,2026-11-29,markets/weekly/2026-11-29.md
+CRWV,pass,unverified,unverified,fail,,Siting,Fail: leverage trap,2026-11-29,markets/weekly/2026-11-29.md
+ORCL,pass,unverified,unverified,fail,,IG credit,Fail (credit doesn't confirm),2026-11-29,markets/weekly/2026-11-29.md
+NVDA,pass,pass,pass,pass,,AI accelerators,Business passes; governance flag remains,2026-11-29,markets/weekly/2026-11-29.md
+VNP.TO,pass,pass,pass,pass,,Critical minerals,Pass,2026-11-20,markets/weekly/2026-11-29.md
+UAMY,fail,mixed,fail,unverified,,Critical minerals,Fail: spot trap,2026-11-20,markets/weekly/2026-11-29.md
+MP,pass,pass,pass,unverified,,Critical minerals,Pass (contracted floor),2026-11-29,markets/weekly/2026-11-29.md
+LYC.AX,unverified,pass,pass,unverified,,Critical minerals,"Pass on scarcity, partly spot",2026-11-29,markets/weekly/2026-11-29.md
+MSFT/GOOGL/AMZN/META senior,pass,unverified,unverified,pass,,IG credit (AA/AAA),Pass,2026-11-29,markets/weekly/2026-11-29.md
+MU / GEV senior,pass,unverified,unverified,pass,,IG credit (net cash),Pass,2026-11-29,markets/weekly/2026-11-29.md
+ORCL / CRWV bonds,fail,unverified,unverified,fail,,AI credit,Fail (CRWV); watch (ORCL),2026-11-29,markets/weekly/2026-11-29.md

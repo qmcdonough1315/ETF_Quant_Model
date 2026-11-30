@@ -3,6 +3,8 @@ import pandas as pd
 from datetime import datetime
 from supabase import create_client, Client
 
+from modules.log_redaction import redact_secrets
+
 def export_to_supabase(
     forecast_report, 
     portfolio_df: pd.DataFrame, 
@@ -22,7 +24,7 @@ def export_to_supabase(
     
     if not url or not key:
         print("Supabase credentials not found. Skipping export.")
-        return
+        raise RuntimeError("Supabase credentials not found. Skipping export.")
 
     supabase: Client = create_client(url, key)
     today = datetime.now().strftime('%Y-%m-%d')
@@ -113,5 +115,7 @@ def export_to_supabase(
             print("Successfully exported extended predictions & metrics to Supabase!")
         else:
             print("WARNING: Insert call completed, but Supabase returned 0 inserted rows.")
-    except Exception as e:
-        print(f"Failed to export to Supabase: {e}")
+    except Exception as exc:
+        safe = redact_secrets(exc)
+        print(f"Failed to export to Supabase: {safe}")
+        raise RuntimeError(f"Failed to export to Supabase: {safe}") from None

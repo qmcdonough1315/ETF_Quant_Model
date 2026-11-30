@@ -31,6 +31,7 @@ import pandas as pd
 
 from modules.black_scholes_iv import implied_volatility, mid_price, rate_on_or_before
 from modules.dividend_yield import resolve_dividend_yield, trailing_dividend_yield
+from modules.log_redaction import redact_secrets
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 
 
@@ -542,6 +543,27 @@ def write_artifact(df: pd.DataFrame, path: Path) -> Path:
     return path
 
 
+class OptionIvUpsertError(RuntimeError):
+    """A requested option_iv_history upsert did not land."""
+
+
+def upsert_frame_or_raise(df: pd.DataFrame, *, log_prefix: str) -> int:
+    """Upsert ``df``. On failure, log a redacted line and raise.
+
+    The local artifact is the caller's job and must already be on disk.
+    The raised message is a fixed string so callers can match it without
+    echoing credentials that may have been inside the client exception.
+    """
+    try:
+        return upsert_supabase(df)
+    except OptionIvUpsertError:
+        raise
+    except Exception as exc:
+        safe = redact_secrets(exc)
+        print(f"{log_prefix} Supabase upsert skipped/failed: {safe}")
+        raise OptionIvUpsertError("option_iv_history upsert failed") from None
+
+
 def upsert_supabase(df: pd.DataFrame) -> int:
     """Upsert into option_iv_history. Returns rows attempted."""
     import os
@@ -640,9 +662,6 @@ def run_bootstrap(
     print(f"[iv-bootstrap] wrote {len(df)} rows → {out}")
 
     if upsert:
-        try:
-            n = upsert_supabase(df)
-            print(f"[iv-bootstrap] upserted {n} rows to Supabase option_iv_history")
-        except Exception as exc:
-            print(f"[iv-bootstrap] Supabase upsert skipped/failed: {exc}")
+        n = upsert_frame_or_raise(df, log_prefix="[iv-bootstrap]")
+        print(f"[iv-bootstrap] upserted {n} rows to Supabase option_iv_history")
     return df

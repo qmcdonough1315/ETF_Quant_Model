@@ -33,10 +33,17 @@ def build_factor_features(
     X_factors = pd.DataFrame(X_dict, index=df_factors.index)
 
     macro_features = macro_df.copy()
-    if all(
-        k in macro_features.columns
-        for k in ["cpi_inflation", "yield_curve_slope", "wti_oil", "usd_index"]
-    ):
+    # Skip both interaction terms unless every input is present. A missing
+    # vix or credit_spread must not raise KeyError.
+    interaction_cols = (
+        "cpi_inflation",
+        "yield_curve_slope",
+        "wti_oil",
+        "usd_index",
+        "vix",
+        "credit_spread",
+    )
+    if all(k in macro_features.columns for k in interaction_cols):
         macro_features["stagflation_risk"] = (
             macro_features["cpi_inflation"] * macro_features["yield_curve_slope"]
         )

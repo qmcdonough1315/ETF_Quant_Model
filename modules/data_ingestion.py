@@ -25,6 +25,7 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 FACTORS_CACHE_PATH = os.path.join(CACHE_DIR, "fama_french_factors.csv")
 MACRO_CACHE_PATH = os.path.join(CACHE_DIR, "macro_indicators.csv")
 MACRO_VINTAGES_CACHE_PATH = os.path.join(CACHE_DIR, "macro_vintages.csv")
+BOND_FACTORS_CACHE_PATH = os.path.join(CACHE_DIR, "bond_factors.csv")
 MACRO_VINTAGE_SOURCE_LIVE = "alfred_live"
 MACRO_VINTAGE_SOURCE_CACHE = "alfred_cache"
 MACRO_VINTAGE_SOURCE_REVISED = "revised_fallback"
@@ -729,6 +730,329 @@ def fetch_macro_vintages(
     )
 
 
+def _reject_universe_series(series_ids: list[str]) -> None:
+    """Bond factors must be FRED series, never names from the ETF universe."""
+    universe = {str(ticker).upper() for ticker in config.ETF_POPULATION}
+    leaked = [sid for sid in series_ids if sid and str(sid).upper() in universe]
+    if leaked:
+        raise ValueError(
+            "Bond factors are built from FRED series, not ETF_POPULATION tickers: "
+            + ", ".join(leaked)
+        )
+
+
+def _fred_history_label(series_id: str, levels: pd.Series) -> str:
+    clean = pd.to_numeric(levels, errors="coerce").dropna()
+    if clean.empty:
+        return f"FRED {series_id}: 0 observations"
+    start = pd.Timestamp(clean.index.min())
+    end = pd.Timestamp(clean.index.max())
+    years = (end - start).days / 365.25
+    return (
+        f"FRED {series_id}: {len(clean)} observations, {years:.2f} years "
+        f"({start.date()} → {end.date()})"
+    )
+
+
+def _download_fred_levels(series_id: str, start_date: str) -> pd.Series:
+    """Daily or monthly FRED levels. One extra month so the first return has a base."""
+    _reject_universe_series([series_id])
+    start_dt = _observation_start(start_date).to_pydatetime()
+    raw = web.DataReader(series_id, "fred", start_dt)
+    if isinstance(raw, pd.Series):
+        series = raw
+    else:
+        if series_id in raw.columns:
+            series = raw[series_id]
+        else:
+            series = raw.iloc[:, 0]
+    series = pd.to_numeric(series, errors="coerce").dropna()
+    series.name = series_id
+    return series.sort_index()
+
+
+def _covers_start(levels: pd.Series, start_date: str) -> bool:
+    """True when the first print is in or before the requested start month."""
+    clean = pd.to_numeric(levels, errors="coerce").dropna()
+    if clean.empty:
+        return False
+    first = pd.Timestamp(clean.index.min()).to_period("M")
+    start = pd.Period(pd.Timestamp(start_date), freq="M")
+    return first <= start
+
+
+def _to_month_end_levels(levels: pd.Series) -> pd.Series:
+    values = pd.to_numeric(levels, errors="coerce")
+    if isinstance(values.index, pd.PeriodIndex):
+        idx = values.index.to_timestamp()
+    else:
+        idx = pd.to_datetime(values.index)
+    monthly = pd.Series(values.to_numpy(), index=idx).resample("ME").last().dropna()
+    monthly.index = monthly.index.to_period("M")
+    return monthly
+
+
+def _monthly_index_return(levels: pd.Series) -> pd.Series:
+    monthly = _to_month_end_levels(levels)
+    return monthly.pct_change()
+
+
+def treasury_return_from_yield(yield_pct: pd.Series, duration: float) -> pd.Series:
+    """
+    Approximate a long-Treasury monthly total return from an annual percent yield.
+
+    ``r_t = y_{t-1}/12 - duration * (y_t - y_{t-1})`` with ``y`` in decimal.
+    Carry is the previous yield accrued for one month. The second term is the
+    duration price change. Duration 8 is about a 10-year par bond.
+    """
+    monthly_yield = _to_month_end_levels(yield_pct)
+    y = monthly_yield.astype(float) / 100.0
+    return (y.shift(1) / 12.0) - float(duration) * y.diff()
+
+
+def _rf_monthly(rf: pd.Series) -> pd.Series:
+    values = pd.to_numeric(rf, errors="coerce")
+    if isinstance(values.index, pd.PeriodIndex):
+        stamps = values.index.to_timestamp(how="end")
+    else:
+        stamps = pd.to_datetime(values.index)
+    monthly = pd.Series(values.to_numpy(), index=stamps).resample("ME").last()
+    monthly.index = monthly.index.to_period("M")
+    return monthly.dropna()
+
+
+def _tbill_monthly_return(yield_pct: pd.Series) -> pd.Series:
+    """De-annualize a percent T-bill yield into a monthly decimal return."""
+    monthly = _to_month_end_levels(yield_pct)
+    return monthly.astype(float) / 100.0 / 12.0
+
+
+def assemble_bond_factors(
+    *,
+    corp_levels: pd.Series,
+    yield_levels: pd.Series | None,
+    rf: pd.Series,
+    treasury_levels: pd.Series | None = None,
+    treasury_series_id: str | None = None,
+    duration: float = 8.0,
+    start_date: str = "1996-01-01",
+    today=None,
+) -> pd.DataFrame:
+    """
+    Build monthly TERM and DEF.
+
+    TERM is the long-Treasury total return minus RF. DEF is the corporate
+    total return minus that same Treasury return (the credit spread return;
+    RF cancels). An ICE BofA Treasury total-return index is used only when its
+    first month is on or before ``start_date``. Otherwise TERM uses the DGS10
+    duration approximation.
+
+    Dates are the month the return occurred. The unfinished current calendar
+    month is dropped, the same rule as ETF monthly bars. Decision-time code
+    then applies ``ken_french_asof`` (default one month) to the merged factor
+    frame, so bond factors share the Ken French publication lag.
+    """
+    corp_return = _monthly_index_return(corp_levels)
+    use_index = treasury_levels is not None and _covers_start(treasury_levels, start_date)
+    if use_index:
+        treasury_return = _monthly_index_return(treasury_levels)
+        term_source = "ice_bofa_treasury_tr"
+    else:
+        if yield_levels is None:
+            raise ValueError("DGS10 yields are required when no long Treasury total-return index is available")
+        treasury_return = treasury_return_from_yield(yield_levels, duration)
+        term_source = "dgs10_duration"
+
+    frame = pd.concat(
+        [
+            treasury_return.rename("treasury_return"),
+            corp_return.rename("corp_return"),
+            _rf_monthly(rf).rename("RF"),
+        ],
+        axis=1,
+    )
+    frame["TERM"] = frame["treasury_return"] - frame["RF"]
+    frame["DEF"] = frame["corp_return"] - frame["treasury_return"]
+    frame = frame.dropna(subset=["TERM"]).sort_index()
+    frame = _drop_unfinished_calendar_month(frame, today=today)
+    start = pd.Period(pd.Timestamp(start_date), freq="M")
+    frame = frame.loc[frame.index >= start].copy()
+    frame["term_source"] = term_source
+    frame.attrs["term_source"] = term_source
+    frame.attrs["treasury_series_id"] = treasury_series_id if use_index else None
+    frame.attrs["duration"] = None if use_index else float(duration)
+    return frame
+
+
+def _bond_factor_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    keep = [c for c in ("TERM", "DEF", "treasury_return", "corp_return", "term_source") if c in frame.columns]
+    return frame[keep].copy()
+
+
+def _save_bond_factor_cache(frame: pd.DataFrame, cache_path: str | None = None) -> None:
+    path = cache_path or BOND_FACTORS_CACHE_PATH
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    cache = _bond_factor_columns(frame).copy()
+    cache = cache.reset_index()
+    cache = cache.rename(columns={cache.columns[0]: "Date"})
+    cache["Date"] = cache["Date"].astype(str)
+    cache.to_csv(path, index=False)
+
+
+def _load_bond_factor_cache(start_date: str, cache_path: str | None = None) -> pd.DataFrame:
+    path = cache_path or BOND_FACTORS_CACHE_PATH
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    raw = pd.read_csv(path)
+    date_col = "Date" if "Date" in raw.columns else raw.columns[0]
+    raw[date_col] = pd.to_datetime(raw[date_col])
+    raw = raw.set_index(date_col).sort_index()
+    raw.index = raw.index.to_period("M")
+    start = pd.Period(pd.Timestamp(start_date), freq="M")
+    out = raw.loc[raw.index >= start].copy()
+    if "term_source" in out.columns and len(out):
+        out.attrs["term_source"] = str(out["term_source"].iloc[-1])
+    return out
+
+
+def _print_bond_factor_span(frame: pd.DataFrame) -> None:
+    source = frame.attrs.get("term_source") or (
+        str(frame["term_source"].iloc[-1]) if "term_source" in frame.columns and len(frame) else "unknown"
+    )
+    print(f"  • TERM source: {source}")
+    for column in ("TERM", "DEF"):
+        if column not in frame.columns:
+            continue
+        present = frame[column].dropna()
+        if present.empty:
+            print(f"  • {column}: 0 monthly returns")
+            continue
+        n = int(len(present))
+        print(
+            f"  • {column}: {n} monthly returns, {n / 12:.2f} years "
+            f"({present.index.min()} → {present.index.max()})"
+        )
+
+
+def fetch_bond_factors(
+    start: str = "1996-01-01",
+    rf: pd.Series | None = None,
+    today=None,
+) -> pd.DataFrame:
+    """
+    Monthly TERM and DEF from FRED, not from ``ETF_POPULATION``.
+
+    TERM = long-Treasury total return − risk-free rate.
+    DEF = corporate total return − Treasury total return.
+
+    The corporate leg is the ICE BofA US Corporate total-return index
+    (``BOND_CORPORATE_TR_SERIES``, ``BAMLCC0A0CMTRIV``). FRED's ICE history is
+    printed as observations and years. A Treasury total-return index is
+    preferred when ``BOND_TREASURY_TR_SERIES`` is set and the download reaches
+    ``start``; otherwise TERM is approximated from ``DGS10`` yield changes with
+    ``BOND_TERM_DURATION`` (about 8).
+
+    ``rf`` should be Ken French RF (monthly decimal), the same rate the Kalman
+    regression subtracts from ETF returns. When it is omitted, FRED ``TB3MS``
+    is de-annualized.
+
+    Publication lag matches the other monthly inputs: the unfinished calendar
+    month is dropped here, and ``ken_french_asof`` drops the decision month
+    once these columns sit on the factor frame.
+    """
+    print("📥 Fetching bond factors (TERM, DEF) from FRED...")
+    corp_id = str(config.BOND_CORPORATE_TR_SERIES)
+    yield_id = str(config.BOND_TERM_YIELD_SERIES)
+    treasury_id = getattr(config, "BOND_TREASURY_TR_SERIES", None)
+    treasury_id = str(treasury_id).strip() if treasury_id else None
+    ids = [corp_id, yield_id]
+    if treasury_id:
+        ids.append(treasury_id)
+    if rf is None:
+        ids.append(str(config.BOND_RF_SERIES))
+    _reject_universe_series(ids)
+
+    corp_levels = _download_fred_levels(corp_id, start)
+    # The review asked for this length. ICE truncated FRED to about three years
+    # in April 2026, so print the span FRED actually returned.
+    print(f"  • {_fred_history_label(corp_id, corp_levels)}")
+
+    treasury_levels = None
+    if treasury_id:
+        treasury_levels = _download_fred_levels(treasury_id, start)
+        print(f"  • {_fred_history_label(treasury_id, treasury_levels)}")
+        if _covers_start(treasury_levels, start):
+            print(f"  • Using {treasury_id} for the Treasury total return (covers {start}).")
+        else:
+            print(
+                f"  • {treasury_id} does not cover {start}. "
+                f"TERM falls back to {yield_id} yield changes with duration "
+                f"{float(config.BOND_TERM_DURATION):.1f}."
+            )
+            treasury_levels = None
+    else:
+        print(
+            "  • No ICE BofA Treasury total-return series is configured. "
+            "FRED does not publish one with history back to the model start "
+            "(checked 2026-11-30). TERM uses "
+            f"{yield_id} yield changes with duration {float(config.BOND_TERM_DURATION):.1f}."
+        )
+
+    yield_levels = None
+    if treasury_levels is None:
+        yield_levels = _download_fred_levels(yield_id, start)
+        print(f"  • {_fred_history_label(yield_id, yield_levels)}")
+
+    if rf is None:
+        rf_id = str(config.BOND_RF_SERIES)
+        rf_levels = _download_fred_levels(rf_id, start)
+        print(f"  • RF fallback {_fred_history_label(rf_id, rf_levels)}")
+        rf = _tbill_monthly_return(rf_levels)
+
+    frame = assemble_bond_factors(
+        corp_levels=corp_levels,
+        yield_levels=yield_levels,
+        rf=rf,
+        treasury_levels=treasury_levels,
+        treasury_series_id=treasury_id,
+        duration=float(config.BOND_TERM_DURATION),
+        start_date=start,
+        today=today,
+    )
+    _print_bond_factor_span(frame)
+    _save_bond_factor_cache(frame)
+    print(f"  • Wrote bond-factor cache → {BOND_FACTORS_CACHE_PATH}")
+    return _attach_provenance(frame, "live")
+
+
+def _attach_bond_factors(factors: pd.DataFrame, start_date: str) -> pd.DataFrame:
+    """Left-join TERM and DEF onto the Ken French frame. Failures do not drop FF."""
+    bonds = None
+    try:
+        rf = factors["RF"] if "RF" in factors.columns else None
+        bonds = fetch_bond_factors(start_date, rf=rf)
+    except Exception as exc:  # noqa: BLE001 — equity factors still run
+        print(f"  • Bond factor fetch failed: {exc}")
+        try:
+            bonds = _load_bond_factor_cache(start_date)
+            print(
+                f"  • Using cached bond factors through {bonds.index.max()} "
+                f"({BOND_FACTORS_CACHE_PATH})"
+            )
+        except Exception as cache_exc:  # noqa: BLE001
+            print(f"  • No bond-factor cache ({cache_exc}).")
+    if bonds is None or bonds.empty or "TERM" not in bonds.columns or "DEF" not in bonds.columns:
+        if bool(getattr(config, "FIXED_INCOME_FACTORS", False)):
+            print(
+                "WARNING: FIXED_INCOME_FACTORS is True but TERM and DEF are missing. "
+                "Fixed-income names stay on the six equity factors."
+            )
+        return factors
+    return factors.join(bonds[["TERM", "DEF"]], how="left")
+
+
 def fetch_all_data(tickers, start_date="1996-01-01", use_cache=True):
     """
     Main orchestration function to fetch and return all required datasets.
@@ -739,6 +1063,9 @@ def fetch_all_data(tickers, start_date="1996-01-01", use_cache=True):
     _ = use_cache  # caches are always written/read as fallback; flag kept for API compat
     prices = fetch_etf_returns(tickers, start_date)
     factors = fetch_ken_french_factors(start_date)
+    # TERM/DEF ride on the same frame so ken_french_asof applies the one-month
+    # publication lag to bond factors and equity factors together.
+    factors = _attach_bond_factors(factors, start_date)
     macro = fetch_macro_indicators(start_date)
 
     # Return exactly the three variables expected by main.py

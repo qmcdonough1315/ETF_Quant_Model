@@ -1,0 +1,346 @@
+{
+  "period_id": "HOLD_OUT",
+  "default_fixed_income_factors": false,
+  "note": "Research comparison only. FIXED_INCOME_FACTORS stays False until this HOLD_OUT pair is reviewed. Alternatives stay on the six equity factors in both runs. Fixed-income names use [Mkt_RF, TERM, DEF] only when TERM and DEF cover the Kalman seed; otherwise they stay on the six equity factors.",
+  "allow_revised_macro": true,
+  "fred_verification": {
+    "checked_on": "2026-11-30",
+    "corporate_series": "BAMLCC0A0CMTRIV",
+    "corporate_observations": 784,
+    "corporate_years": 2.99,
+    "corporate_span": "2023-12-01 to 2026-11-27",
+    "yield_series": "DGS10",
+    "yield_observations": 7751,
+    "yield_years": 30.98,
+    "yield_span": "1995-12-01 to 2026-11-25",
+    "treasury_total_return_series": null,
+    "term_method": "dgs10_duration",
+    "duration": 8.0,
+    "note": "FRED returned 2.99 years of BAMLCC0A0CMTRIV (ICE truncated ICE BofA total-return history to about three years in April 2026). No ICE BofA US Treasury total-return index on FRED reaches the 1996 model start. The Nasdaq Compoundr 10-year total-return index starts 2025-07-16 and is not used."
+  },
+  "bond_factors": {
+    "cache": "data/bond_factors.csv",
+    "present": true,
+    "term_source": "dgs10_duration",
+    "corporate_series": "BAMLCC0A0CMTRIV",
+    "yield_series": "DGS10",
+    "treasury_tr_series": null,
+    "duration": 8.0,
+    "TERM": {
+      "monthly_returns": 369,
+      "years": 30.75,
+      "start": "1996-01-01",
+      "end": "2026-09-01"
+    },
+    "DEF": {
+      "monthly_returns": 33,
+      "years": 2.75,
+      "start": "2024-01-01",
+      "end": "2026-09-01"
+    }
+  },
+  "off": {
+    "period_id": "HOLD_OUT",
+    "start": "2024-07-31",
+    "end": null,
+    "coverage": 0.9755244755244755,
+    "n_error_windows": 0,
+    "etf": {
+      "n_periods": 8,
+      "final_value": 78213.86629184303,
+      "total_return": 0.5642773258368607,
+      "ann_vol": 0.10269994915392994,
+      "sharpe": 1.8897708826847803,
+      "max_drawdown": -0.004409824727535483,
+      "hit_rate_vs_benchmark": 0.625,
+      "excess_total_vs_benchmark": 0.29276141776411424,
+      "avg_turnover": 0.6540683208316818,
+      "total_costs": 0.0052325465666534544,
+      "cost_bps_one_way": 5.0,
+      "coverage": 0.9755244755244755,
+      "equal_weight": false,
+      "n_windows": 8,
+      "n_error_windows": 0,
+      "risk_free_source": "ken_french"
+    },
+    "benchmarks": {
+      "VOO": {
+        "n_periods": 8,
+        "final_value": 69728.12786787264,
+        "total_return": 0.3945625573574527,
+        "ann_vol": 0.09330713912131645,
+        "sharpe": 1.4223570244767707,
+        "max_drawdown": -0.014584296599479019,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "JEPI": {
+        "n_periods": 8,
+        "final_value": 57548.81600485675,
+        "total_return": 0.15097632009713502,
+        "ann_vol": 0.08131274859324043,
+        "sharpe": 0.40881513958863924,
+        "max_drawdown": -0.044129456091303254,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "VOO_JEPI_50_50": {
+        "n_periods": 8,
+        "final_value": 63575.79540363733,
+        "total_return": 0.2715159080727465,
+        "ann_vol": 0.0629593297643301,
+        "sharpe": 1.3208195259339135,
+        "max_drawdown": -0.027143567592371687,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "VGT": {
+        "n_periods": 8,
+        "final_value": 84771.46661596518,
+        "total_return": 0.6954293323193037,
+        "ann_vol": 0.24730964544017542,
+        "sharpe": 1.0306249883401548,
+        "max_drawdown": -0.037038129547533605,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      }
+    },
+    "horizon_label": "3M",
+    "cost_bps_one_way": 5.0,
+    "survivorship_complete": false,
+    "macro_vintage_source": "revised_fallback",
+    "fixed_income_factors": false,
+    "kalman": {
+      "obs_variance_mode": "ridge_residual",
+      "seed_months": 24,
+      "n_rebalances": 8,
+      "avg_obs_variance": 0.0010321604741050064,
+      "avg_month_to_month_beta_change": 0.011141341590665717,
+      "rebalance_bond_counts": [
+        {
+          "rebalance_date": "2024-08",
+          "n_tickers": 268,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010415947756568114,
+          "avg_month_to_month_beta_change": 0.01152586236396275
+        },
+        {
+          "rebalance_date": "2024-11",
+          "n_tickers": 268,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010415947756568114,
+          "avg_month_to_month_beta_change": 0.011291866346131099
+        },
+        {
+          "rebalance_date": "2025-02",
+          "n_tickers": 270,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010346614966891985,
+          "avg_month_to_month_beta_change": 0.011244992321607784
+        },
+        {
+          "rebalance_date": "2025-05",
+          "n_tickers": 270,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010346614966891985,
+          "avg_month_to_month_beta_change": 0.011100000036671913
+        },
+        {
+          "rebalance_date": "2025-08",
+          "n_tickers": 272,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010279013905143334,
+          "avg_month_to_month_beta_change": 0.011075347574099602
+        },
+        {
+          "rebalance_date": "2025-11",
+          "n_tickers": 275,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010256232858778993,
+          "avg_month_to_month_beta_change": 0.011081993117356019
+        },
+        {
+          "rebalance_date": "2026-02",
+          "n_tickers": 275,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010256232858778993,
+          "avg_month_to_month_beta_change": 0.01092062761660395
+        },
+        {
+          "rebalance_date": "2026-05",
+          "n_tickers": 275,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010256232858778993,
+          "avg_month_to_month_beta_change": 0.010890043348892611
+        }
+      ]
+    }
+  },
+  "on": {
+    "period_id": "HOLD_OUT",
+    "start": "2024-07-31",
+    "end": null,
+    "coverage": 0.9755244755244755,
+    "n_error_windows": 0,
+    "etf": {
+      "n_periods": 8,
+      "final_value": 78066.82129634084,
+      "total_return": 0.561336425926817,
+      "ann_vol": 0.10336466073667604,
+      "sharpe": 1.868705485573582,
+      "max_drawdown": -0.006293941345325793,
+      "hit_rate_vs_benchmark": 0.625,
+      "excess_total_vs_benchmark": 0.28982067680428947,
+      "avg_turnover": 0.6540748861862123,
+      "total_costs": 0.005232599089489699,
+      "cost_bps_one_way": 5.0,
+      "coverage": 0.9755244755244755,
+      "equal_weight": false,
+      "n_windows": 8,
+      "n_error_windows": 0,
+      "risk_free_source": "ken_french"
+    },
+    "benchmarks": {
+      "VOO": {
+        "n_periods": 8,
+        "final_value": 69728.11520561425,
+        "total_return": 0.39456230411228477,
+        "ann_vol": 0.09330710888781293,
+        "sharpe": 1.422356416514124,
+        "max_drawdown": -0.014584409564968537,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "JEPI": {
+        "n_periods": 8,
+        "final_value": 57548.811527986734,
+        "total_return": 0.15097623055973464,
+        "ann_vol": 0.08131296941497036,
+        "sharpe": 0.4088137251099792,
+        "max_drawdown": -0.04412965007095282,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "VOO_JEPI_50_50": {
+        "n_periods": 8,
+        "final_value": 63575.787456126374,
+        "total_return": 0.2715157491225275,
+        "ann_vol": 0.06295939939401422,
+        "sharpe": 1.320817061248736,
+        "max_drawdown": -0.02714369851999876,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      },
+      "VGT": {
+        "n_periods": 8,
+        "final_value": 84771.46661596521,
+        "total_return": 0.6954293323193044,
+        "ann_vol": 0.24730979011548,
+        "sharpe": 1.03062450517515,
+        "max_drawdown": -0.037038221200864196,
+        "hit_rate_vs_benchmark": null,
+        "excess_total_vs_benchmark": null
+      }
+    },
+    "horizon_label": "3M",
+    "cost_bps_one_way": 5.0,
+    "survivorship_complete": false,
+    "macro_vintage_source": "revised_fallback",
+    "fixed_income_factors": true,
+    "kalman": {
+      "obs_variance_mode": "ridge_residual",
+      "seed_months": 24,
+      "n_rebalances": 8,
+      "avg_obs_variance": 0.0010248169895814116,
+      "avg_month_to_month_beta_change": 0.01122630428145759,
+      "rebalance_bond_counts": [
+        {
+          "rebalance_date": "2024-08",
+          "n_tickers": 268,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010415950706026188,
+          "avg_month_to_month_beta_change": 0.011525870378614664
+        },
+        {
+          "rebalance_date": "2024-11",
+          "n_tickers": 268,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010415950706026188,
+          "avg_month_to_month_beta_change": 0.011291874093444842
+        },
+        {
+          "rebalance_date": "2025-02",
+          "n_tickers": 270,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010346617891302831,
+          "avg_month_to_month_beta_change": 0.01124499871058653
+        },
+        {
+          "rebalance_date": "2025-05",
+          "n_tickers": 270,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010346617891302831,
+          "avg_month_to_month_beta_change": 0.01110000633800814
+        },
+        {
+          "rebalance_date": "2025-08",
+          "n_tickers": 272,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.0010279016829755775,
+          "avg_month_to_month_beta_change": 0.01107535405196243
+        },
+        {
+          "rebalance_date": "2025-11",
+          "n_tickers": 275,
+          "n_bond_factor_set": 0,
+          "avg_obs_variance": 0.001025623585237543,
+          "avg_month_to_month_beta_change": 0.011081999137239354
+        },
+        {
+          "rebalance_date": "2026-02",
+          "n_tickers": 275,
+          "n_bond_factor_set": 20,
+          "avg_obs_variance": 0.0009962484644861836,
+          "avg_month_to_month_beta_change": 0.011276451580955742
+        },
+        {
+          "rebalance_date": "2026-05",
+          "n_tickers": 275,
+          "n_bond_factor_set": 20,
+          "avg_obs_variance": 0.0009962484644861836,
+          "avg_month_to_month_beta_change": 0.01121387996084902
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "total_return": {
+      "off": 0.5642773258368607,
+      "on": 0.561336425926817
+    },
+    "sharpe": {
+      "off": 1.8897708826847803,
+      "on": 1.868705485573582
+    },
+    "ann_vol": {
+      "off": 0.10269994915392994,
+      "on": 0.10336466073667604
+    },
+    "max_drawdown": {
+      "off": -0.004409824727535483,
+      "on": -0.006293941345325793
+    },
+    "final_value": {
+      "off": 78213.86629184303,
+      "on": 78066.82129634084
+    },
+    "hit_rate_vs_benchmark": {
+      "off": 0.625,
+      "on": 0.625
+    },
+    "n_error_windows": {
+      "off": 0,
+      "on": 0
+    }
+  }
+}

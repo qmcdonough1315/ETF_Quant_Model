@@ -181,6 +181,9 @@ FACTOR_TILTS = {
     "RMW": 1.0,
     "CMA": 1.5,
     "WML": 1.25,
+    # Bond factors are not tilted. Unused while FIXED_INCOME_FACTORS is False.
+    "TERM": 1.0,
+    "DEF": 1.0,
 }
 
 # Portfolio construction (MVO)
@@ -480,3 +483,50 @@ MACRO_PCT_CHANGE_COLS = [
     "wti_oil",
 ]
 TARGET_FACTORS = ["Mkt_RF", "SMB", "HML", "RMW", "CMA", "WML"]
+
+# Research switch for bond and credit ETFs. Leave False until the HOLD_OUT
+# comparison in data/research_card/fixed_income_factors_holdout/summary.json
+# is reviewed. When True, names in FIXED_INCOME_CATEGORY are regressed on
+# BOND_FACTORS once TERM and DEF have KALMAN_SEED_MONTHS of overlap; otherwise
+# they stay on TARGET_FACTORS. Alternatives stay on TARGET_FACTORS either way.
+FIXED_INCOME_FACTORS = False
+FIXED_INCOME_CATEGORY = "Fixed Income & Credit"
+BOND_FACTORS = ["Mkt_RF", "TERM", "DEF"]
+
+# Kalman state / score column for each factor. Equity order matches the
+# historical six-beta frame.
+FACTOR_STATE_COLUMNS = {
+    "Mkt_RF": "beta_mkt",
+    "SMB": "beta_smb",
+    "HML": "beta_hml",
+    "RMW": "beta_rmw",
+    "CMA": "beta_cma",
+    "WML": "beta_wml",
+    "TERM": "beta_term",
+    "DEF": "beta_def",
+}
+FACTOR_SCORE_COLUMNS = {
+    "Mkt_RF": "Beta_Mkt",
+    "SMB": "Beta_SMB",
+    "HML": "Beta_HML",
+    "RMW": "Beta_RMW",
+    "CMA": "Beta_CMA",
+    "WML": "Beta_WML",
+    "TERM": "Beta_TERM",
+    "DEF": "Beta_DEF",
+}
+
+# FRED inputs for modules.data_ingestion.fetch_bond_factors.
+# No ICE BofA US Treasury total-return index is on FRED with history back to
+# the model start (checked 2026-11-30). Nasdaq Compoundr 10-year total return
+# starts 2025-07-16 and is not an ICE BofA series, so it is not used.
+# Set BOND_TREASURY_TR_SERIES to an ICE BofA total-return id to prefer it when
+# the downloaded history reaches `start`; otherwise TERM is the duration
+# approximation on BOND_TERM_YIELD_SERIES.
+BOND_TREASURY_TR_SERIES = None
+BOND_CORPORATE_TR_SERIES = "BAMLCC0A0CMTRIV"
+BOND_TERM_YIELD_SERIES = "DGS10"
+BOND_TERM_DURATION = 8.0
+# Monthly 3-month bill, percent. Used only when the caller does not pass
+# Ken French RF. Not an ETF, and not in ETF_POPULATION.
+BOND_RF_SERIES = "TB3MS"

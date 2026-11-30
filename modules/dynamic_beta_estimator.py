@@ -11,15 +11,35 @@ import config
 # Only the seed window is passed in, so this never sees months after the as-of date.
 _EM_ITERATIONS = 10
 
-_STATE_COLUMNS = [
-    "alpha",
-    "beta_mkt",
-    "beta_smb",
-    "beta_hml",
-    "beta_rmw",
-    "beta_cma",
-    "beta_wml",
-]
+def state_columns_for_factors(factors: list[str]) -> list[str]:
+    """Alpha plus one beta column per factor, in `factors` order."""
+    missing = [f for f in factors if f not in config.FACTOR_STATE_COLUMNS]
+    if missing:
+        raise KeyError(f"No Kalman state column for {missing}")
+    return ["alpha"] + [config.FACTOR_STATE_COLUMNS[f] for f in factors]
+
+
+def factors_for_ticker(ticker: str) -> list[str]:
+    """
+    Factor regressors for one ETF.
+
+    With ``FIXED_INCOME_FACTORS`` off, every name uses ``TARGET_FACTORS``.
+    With it on, Fixed Income & Credit names use ``BOND_FACTORS`` and every
+    other category, including alternatives, stays on ``TARGET_FACTORS``.
+    The caller still has to check that TERM and DEF actually cover the seed
+    window before fitting the bond set.
+    """
+    equity = list(config.TARGET_FACTORS)
+    if not bool(getattr(config, "FIXED_INCOME_FACTORS", False)):
+        return equity
+    category = config.ETF_CATEGORY_BY_TICKER.get(str(ticker).upper())
+    fixed = getattr(config, "FIXED_INCOME_CATEGORY", "Fixed Income & Credit")
+    if category == fixed:
+        return list(getattr(config, "BOND_FACTORS", ["Mkt_RF", "TERM", "DEF"]))
+    return equity
+
+
+_STATE_COLUMNS = state_columns_for_factors(list(config.TARGET_FACTORS))
 
 
 class KalmanBetaProfiles(dict):
@@ -279,12 +299,28 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
     results = {}
     per_ticker: dict[str, dict] = {}
 
-    factors = config.TARGET_FACTORS
+    equity_factors = list(config.TARGET_FACTORS)
     transition_variance = float(getattr(config, "KALMAN_TRANSITION_VARIANCE", 1e-5))
     seed_months = _seed_months()
     mode = str(getattr(config, "KALMAN_OBS_VARIANCE_MODE", "ridge_residual")).lower()
+    bond_fallback: list[str] = []
 
     for ticker in etf_returns_df.columns:
+        requested = factors_for_ticker(ticker)
+        factors = list(requested)
+        # A fixed-income name stays on the equity factors until TERM and DEF
+        # cover the Ridge seed. Dropping the name would make the switch look
+        # like a universe change. FRED's corporate total-return window is short
+        # enough that this matters.
+        if factors != equity_factors:
+            bond_cols = [ticker, "RF"] + factors
+            bond_ready = all(c in df_merged.columns for c in bond_cols) and (
+                len(df_merged[bond_cols].dropna()) >= seed_months
+            )
+            if not bond_ready:
+                bond_fallback.append(str(ticker))
+                factors = list(equity_factors)
+
         cols_to_keep = [ticker, "RF"] + factors
 
         # Verify ALL required columns survived the merge
@@ -327,8 +363,9 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
             p_eff = _ridge_effective_df(ridge_model, X_seed)
 
         # --- 2. KALMAN FILTER ESTIMATION ---
-        n_dim_state = len(factors) + 1  # 1 Alpha + 6 Factors
+        n_dim_state = len(factors) + 1  # intercept plus one beta per factor
         n_timesteps = len(y)
+        state_columns = state_columns_for_factors(factors)
 
         # Create observation matrices with a constant for alpha: shape (n_timesteps, 1, n_dim_state)
         X_with_const = np.hstack([np.ones((n_timesteps, 1)), X])
@@ -359,8 +396,9 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
             kalman_states = pd.DataFrame(
                 state_means,
                 index=df.index,
-                columns=_STATE_COLUMNS,
+                columns=state_columns,
             )
+            kalman_states.attrs["factors"] = list(factors)
 
             results[ticker] = kalman_states
             per_ticker[str(ticker)] = {
@@ -368,16 +406,28 @@ def run_kalman_filter_regressions(etf_returns_df: pd.DataFrame, factor_df: pd.Da
                 "avg_abs_beta_change": average_abs_beta_change(kalman_states),
                 "p_eff": None if p_eff is None else float(p_eff),
                 "n_obs": int(seed_months),
+                "factor_set": "bond" if factors != equity_factors else "equity",
+                "factors": list(factors),
             }
         except Exception as e:
             print(f"⚠️ Warning: Could not converge Kalman Filter for {ticker} ({e}).")
 
+    if bond_fallback:
+        preview = ", ".join(bond_fallback[:8])
+        extra = "" if len(bond_fallback) <= 8 else f" (+{len(bond_fallback) - 8} more)"
+        print(
+            f"   Fixed-income factor set needs {seed_months} complete TERM/DEF months; "
+            f"{len(bond_fallback)} names stay on the six equity factors: {preview}{extra}"
+        )
+
     if per_ticker:
         noises = [row["obs_variance"] for row in per_ticker.values()]
         changes = [row["avg_abs_beta_change"] for row in per_ticker.values()]
+        n_bond = sum(1 for row in per_ticker.values() if row.get("factor_set") == "bond")
         print(
             f"   Kalman noise ({mode}, seed={seed_months}m): "
-            f"n={len(per_ticker)} avg_obs_var={float(np.mean(noises)):.6g} "
+            f"n={len(per_ticker)} bond_factor_set={n_bond} "
+            f"avg_obs_var={float(np.mean(noises)):.6g} "
             f"avg_|d_beta|={float(np.mean(changes)):.6g}"
         )
 

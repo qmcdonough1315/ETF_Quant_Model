@@ -6,6 +6,14 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
+# Same ref can be re-run while a push is in flight; queue it instead of overlapping.
+concurrency:
+  group: "tests-${{ github.ref }}"
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest

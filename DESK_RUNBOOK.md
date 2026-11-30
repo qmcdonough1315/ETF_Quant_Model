@@ -12,7 +12,7 @@ Related: [`OPTIONS_BOOK.md`](OPTIONS_BOOK.md) · [`OPTIONS_RISK_OPS.md`](OPTIONS
 | Step | Owner | Automation? |
 |---|---|---|
 | Weekly factor model + composites → Supabase | `main.py` / Actions | Yes |
-| Refresh ATM IV → `option_iv_history` | Weekday open/noon IV-only workflow + Sunday weekly step / `scripts/refresh_option_iv_history.py` | Yes (append settled EOD only; no invent; **not** `main.py`) |
+| Refresh ATM IV → `option_iv_history` | Weekday evening IV-only workflow (03:30 UTC = 22:30 EST / 23:30 EDT) + Sunday weekly step / `scripts/refresh_option_iv_history.py` | Yes (append settled EOD only; no invent; **not** `main.py`) |
 | Read IVR + composites → structure map | Desk / `scripts/propose_options_paper.py` | Assistive board only |
 | Chain pick → credit limit proposal | Options Trade Desk (web) | Human triggers |
 | Place paper mleg | Desk with `confirm=true` | **Never** from `main.py` |
@@ -30,7 +30,7 @@ PYTHONPATH=. python3 scripts/propose_options_paper.py --tickers SPY,QQQ,XLK --ou
 
 1. **Kill-switch** — Read [`RISK_POLICY.md`](RISK_POLICY.md). If yellow/red or `QUIRK_KILL_SWITCH=1`, **stop** (no new short premium).
 2. **Realism diagnostics** — After `main.py` (or `scripts/report_model_realism.py`), read `MODEL REALISM DIAGNOSTICS`. If severity is **FAIL**, treat headline 3M expected return / Sharpe as untrusted until you understand the flagged gates (factor-forecast tails, fade-tailwind β×f, tilt lift, vol compression). Sharpe printed in the portfolio summary is a **3M E[r]/σ** ratio, not annualized.
-3. **IV freshness** — Confirm weekday IV-only job (`.github/workflows/iv_refresh.yml`, ~open + noon ET) and/or Sunday weekly step ran. Manual: `scripts/refresh_option_iv_history.py --days 5`. ThetaData free tier appends **settled EOD** (delayed), not live open prints. Missing IVR → **skip** that ticker (fail closed).
+3. **IV freshness** — Confirm weekday evening IV-only job (`.github/workflows/iv_refresh.yml`, 03:30 UTC = 22:30 EST / 23:30 EDT) and/or Sunday weekly step ran. Manual: `scripts/refresh_option_iv_history.py --days 5`. ThetaData free tier appends **settled EOD** (delayed), not a same-day print. Missing IVR → **skip** that ticker (fail closed).
 4. **Composites** — Factor tab / Supabase `options_composite` for Phase 1 names.
 5. **Signal board** — Run `propose_options_paper.py` or open Options Sleeve panel. Q4 / missing IV / kill-switch = skip.
 6. **Ops filters** — Ex-div / pin rules ([`OPTIONS_RISK_OPS.md`](OPTIONS_RISK_OPS.md)); liquidity caps (sector vs SPY/QQQ/IWM).

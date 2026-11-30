@@ -6,6 +6,14 @@ on:
     - cron: '0 13 * * 0'
   workflow_dispatch: # Allows manual triggers anytime from GitHub Actions tab
 
+permissions:
+  contents: read
+
+# Queue a manual dispatch behind a scheduled run instead of overlapping it.
+concurrency:
+  group: weekly-run
+  cancel-in-progress: false
+
 jobs:
   run-model:
     runs-on: ubuntu-latest

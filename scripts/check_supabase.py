@@ -15,6 +15,7 @@ Usage:
   PYTHONPATH=. python3 scripts/check_supabase.py
   PYTHONPATH=. python3 scripts/check_supabase.py --freshness
   PYTHONPATH=. python3 scripts/check_supabase.py --freshness --checks iv
+  PYTHONPATH=. python3 scripts/check_supabase.py --schema
 """
 
 from __future__ import annotations
@@ -30,6 +31,14 @@ __test__ = False
 _REQUIRED_ENV = ("SUPABASE_URL", "SUPABASE_KEY")
 IV_TICKERS = ("SPY", "QQQ", "IWM")
 MAX_IV_WEEKDAYS = 5
+OPTION_IV_SCHEMA_COLUMNS = (
+    "as_of_date,ticker,source,rate,dividend_yield,iv_pricing"
+)
+_SCHEMA_FIX_MESSAGE = (
+    "::error::option_iv_history is missing rate/dividend_yield/iv_pricing. "
+    "Apply the ALTER TABLE in supabase_option_iv_history.sql "
+    "(rate, dividend_yield, iv_pricing) in the Supabase SQL editor."
+)
 
 
 def _require_supabase_env() -> tuple[str, str]:
@@ -93,6 +102,45 @@ def _read_failed(exc: BaseException) -> int:
 
     print(f"Supabase read failed: {redact_secrets(exc)}")
     return 1
+
+
+def _missing_iv_pricing_columns(exc: BaseException) -> bool:
+    """True when PostgREST reports absent rate/dividend_yield/iv_pricing columns."""
+    text = str(exc)
+    if "PGRST204" in text:
+        return True
+    lower = text.lower()
+    if "could not find the" in lower and "column" in lower and "schema cache" in lower:
+        return True
+    if "column" in lower and "does not exist" in lower:
+        return True
+    code = getattr(exc, "code", None)
+    if code == "PGRST204":
+        return True
+    for arg in getattr(exc, "args", ()) or ():
+        if isinstance(arg, dict) and arg.get("code") == "PGRST204":
+            return True
+        if isinstance(arg, str) and "PGRST204" in arg:
+            return True
+    return False
+
+
+def run_schema(client) -> int:
+    """Verify option_iv_history exposes IV-pricing columns (read-only)."""
+    try:
+        (
+            client.table("option_iv_history")
+            .select(OPTION_IV_SCHEMA_COLUMNS)
+            .limit(1)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _missing_iv_pricing_columns(exc):
+            print(_SCHEMA_FIX_MESSAGE)
+            return 1
+        return _read_failed(exc)
+    print("schema ok")
+    return 0
 
 
 def iv_snapshot(client, ticker: str) -> tuple[date | None, int]:
@@ -206,12 +254,19 @@ def main(argv: list[str] | None = None) -> int:
         default="all",
         help="With --freshness, which tables to check (default: all).",
     )
+    parser.add_argument(
+        "--schema",
+        action="store_true",
+        help="Verify option_iv_history has rate/dividend_yield/iv_pricing columns.",
+    )
     args = parser.parse_args(argv)
     _require_supabase_env()
     try:
         client = _client_from_env()
     except Exception as exc:  # noqa: BLE001
         return _read_failed(exc)
+    if args.schema:
+        return run_schema(client)
     if args.freshness:
         return run_freshness(
             client,

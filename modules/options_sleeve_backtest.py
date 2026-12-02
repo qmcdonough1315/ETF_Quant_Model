@@ -83,58 +83,162 @@ class _SkipLedger:
         return by_reason, by_ticker
 
 
-def load_iv_history(
-    path: Optional[str | Path] = None,
-    *,
-    from_supabase: bool = False,
+def _infer_source_from_path(path: Path) -> Optional[str]:
+    name = path.name.lower()
+    if "databento" in name:
+        return "databento_cbbo"
+    if "bootstrap" in name or "refresh" in name:
+        return "thetadata_eod"
+    return None
+
+
+def _prepare_iv_frame(
+    raw: pd.DataFrame, path: Path, *, file_ord: int
 ) -> pd.DataFrame:
-    """
-    Load ATM IV history. Prefer explicit path, else local CSV, else Supabase.
-    Raises if empty — callers must not invent rows.
-    """
-    candidates: list[Path] = []
-    if path is not None:
-        candidates.append(Path(path))
-    candidates.extend(
-        [
-            Path("data/option_iv_history/atm_iv_from_supabase.csv"),
-            Path("data/option_iv_history/atm_iv_bootstrap.csv"),
-        ]
-    )
-
-    df: Optional[pd.DataFrame] = None
-    for p in candidates:
-        if p.is_file():
-            df = pd.read_csv(p)
-            break
-
-    if df is None and from_supabase:
-        df = _fetch_iv_from_supabase()
-
-    if df is None or df.empty:
-        raise FileNotFoundError(
-            "No option_iv_history available. Provide --iv-csv, place a CSV under "
-            "data/option_iv_history/, or pass --from-supabase with credentials. "
-            "Refusing to synthesize IV."
+    required = {"ticker", "as_of_date", "atm_iv"}
+    missing = required - set(raw.columns)
+    if missing:
+        raise ValueError(
+            f"{path}: missing required columns {sorted(missing)} "
+            f"(need ticker, as_of_date, atm_iv, and source or inferrable filename)."
         )
 
-    out = df.copy()
+    out = raw.copy()
     out["ticker"] = out["ticker"].astype(str).str.upper()
     out["as_of_date"] = pd.to_datetime(out["as_of_date"]).dt.normalize()
     out["atm_iv"] = pd.to_numeric(out["atm_iv"], errors="coerce")
+
+    inferred = _infer_source_from_path(path)
+    if "source" in out.columns:
+        out["source"] = out["source"].astype(str).str.strip()
+        if inferred:
+            out.loc[out["source"].isin(["", "nan", "None"]), "source"] = inferred
+    elif inferred:
+        out["source"] = inferred
+    else:
+        raise ValueError(
+            f"{path}: no source column and filename does not imply databento or thetadata."
+        )
+
+    if "iv_pricing" not in out.columns:
+        out["iv_pricing"] = "r0q0"
+    else:
+        out["iv_pricing"] = out["iv_pricing"].fillna("r0q0").astype(str)
+
     if "spot" in out.columns:
         out["spot"] = pd.to_numeric(out["spot"], errors="coerce")
     if "rate" in out.columns:
         out["rate"] = pd.to_numeric(out["rate"], errors="coerce")
     if "dividend_yield" in out.columns:
         out["dividend_yield"] = pd.to_numeric(out["dividend_yield"], errors="coerce")
+
     out = out.dropna(subset=["ticker", "as_of_date", "atm_iv"])
-    out = out.sort_values(["ticker", "as_of_date"]).drop_duplicates(
-        ["ticker", "as_of_date"], keep="last"
+    out["_file_ord"] = file_ord
+    return out
+
+
+def _source_priority_rank(source: str, priority: tuple[str, ...]) -> int:
+    try:
+        return priority.index(str(source))
+    except ValueError:
+        return len(priority)
+
+
+def _dedupe_iv_rows(
+    combined: pd.DataFrame,
+    *,
+    source_priority: tuple[str, ...],
+) -> pd.DataFrame:
+    if combined.empty:
+        return combined
+    work = combined.copy()
+    work["_source_rank"] = work["source"].map(
+        lambda s: _source_priority_rank(s, source_priority)
     )
+    work = work.sort_values(
+        ["ticker", "as_of_date", "_source_rank", "_file_ord"],
+        ascending=[True, True, True, False],
+        kind="mergesort",
+    )
+    out = work.drop_duplicates(["ticker", "as_of_date"], keep="first")
+    return out.drop(columns=["_file_ord", "_source_rank"], errors="ignore")
+
+
+def _check_mixed_iv_pricing(history: pd.DataFrame, *, allow_mixed: bool) -> None:
+    if allow_mixed or "iv_pricing" not in history.columns:
+        return
+    for ticker, grp in history.groupby("ticker", sort=True):
+        distinct = sorted({str(v) for v in grp["iv_pricing"].dropna().unique()})
+        if len(distinct) > 1:
+            raise ValueError(
+                f"Ticker {ticker} mixes iv_pricing values {distinct}. "
+                "Pass --allow-mixed-pricing to run anyway."
+            )
+
+
+def load_iv_history(
+    paths: list[Path] | None = None,
+    *,
+    from_supabase: bool = False,
+    source_priority: tuple[str, ...] = ("databento_cbbo", "thetadata_eod"),
+    allow_mixed_pricing: bool = False,
+) -> pd.DataFrame:
+    """
+    Load ATM IV history from explicit CSV paths and/or Supabase.
+
+    Raises if no data — callers must not invent rows. When ``from_supabase`` is
+    True, only Supabase is read (no local fallback).
+    """
+    if from_supabase:
+        raw = _fetch_iv_from_supabase()
+        if raw is None or raw.empty:
+            raise FileNotFoundError(
+                "Supabase option_iv_history returned no rows. "
+                "Refusing to synthesize IV."
+            )
+        out = _prepare_iv_frame(raw, Path("<supabase>"), file_ord=0)
+    else:
+        if not paths:
+            raise FileNotFoundError(
+                "No option_iv_history source. Provide repeatable --iv-csv paths "
+                "or pass --from-supabase. Refusing to synthesize IV."
+            )
+        load_paths = [
+            Path(p)
+            for p in paths
+            if not Path(p).name.endswith(".gaps.csv")
+        ]
+        if not load_paths:
+            raise FileNotFoundError(
+                "No IV CSV paths to load (only *.gaps.csv given?). "
+                "Provide --iv-csv or --from-supabase."
+            )
+        frames: list[pd.DataFrame] = []
+        for i, p in enumerate(load_paths):
+            if not p.is_file():
+                raise FileNotFoundError(f"IV CSV not found: {p}")
+            frames.append(_prepare_iv_frame(pd.read_csv(p), p, file_ord=i))
+        out = pd.concat(frames, ignore_index=True)
+
+    out = _dedupe_iv_rows(out, source_priority=source_priority)
+    _check_mixed_iv_pricing(out, allow_mixed=allow_mixed_pricing)
+    out = out.sort_values(["ticker", "as_of_date", "source"], kind="mergesort")
     if out.empty:
         raise ValueError("IV history loaded but all rows were invalid after cleaning.")
     return out.reset_index(drop=True)
+
+
+def log_iv_rows_per_ticker(history: pd.DataFrame) -> None:
+    """One line per ticker: row count and date span (for CLI logging)."""
+    for ticker in sorted(history["ticker"].unique()):
+        sub = history.loc[history["ticker"] == ticker, "as_of_date"]
+        n = len(sub)
+        if n == 0:
+            print(f"IV rows {ticker}: 0")
+            continue
+        print(
+            f"IV rows {ticker}: {n} | {sub.min().date()} → {sub.max().date()}"
+        )
 
 
 def _fetch_iv_from_supabase() -> pd.DataFrame:
@@ -150,7 +254,12 @@ def _fetch_iv_from_supabase() -> pd.DataFrame:
     while True:
         batch = (
             client.table("option_iv_history")
-            .select("as_of_date,ticker,atm_iv,spot,dte,source")
+            .select(
+                "as_of_date,ticker,atm_iv,spot,dte,source,rate,dividend_yield,iv_pricing"
+            )
+            .order("ticker")
+            .order("as_of_date")
+            .order("source")
             .range(start, start + 999)
             .execute()
             .data

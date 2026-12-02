@@ -25,6 +25,7 @@ import config
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 from modules.options_sleeve_backtest import (
     load_iv_history,
+    log_iv_rows_per_ticker,
     run_options_sleeve_backtest,
     summarize_sleeve_runs,
 )
@@ -92,11 +93,28 @@ def main() -> None:
     parser.add_argument("--period", default=None, help="BACKTEST_PERIODS id (optional)")
     parser.add_argument("--start", default=None)
     parser.add_argument("--end", default=None)
-    parser.add_argument("--iv-csv", default=None, help="Path to option_iv_history CSV")
+    parser.add_argument(
+        "--iv-csv",
+        action="append",
+        default=None,
+        dest="iv_csvs",
+        metavar="PATH",
+        help="Path to option_iv_history CSV (repeatable)",
+    )
     parser.add_argument(
         "--from-supabase",
         action="store_true",
-        help="Pull option_iv_history when local CSV missing",
+        help="Read option_iv_history from Supabase only (no local CSV)",
+    )
+    parser.add_argument(
+        "--source-priority",
+        default="databento_cbbo,thetadata_eod",
+        help="Comma-separated source preference for duplicate (ticker, date) rows",
+    )
+    parser.add_argument(
+        "--allow-mixed-pricing",
+        action="store_true",
+        help="Allow one ticker to mix iv_pricing values in loaded history",
     )
     parser.add_argument(
         "--artifact",
@@ -115,9 +133,17 @@ def main() -> None:
     print("=" * 72)
     print(LIMITATIONS)
 
-    iv = load_iv_history(args.iv_csv, from_supabase=args.from_supabase)
+    paths = [Path(p) for p in args.iv_csvs] if args.iv_csvs else None
+    source_priority = tuple(s.strip() for s in args.source_priority.split(",") if s.strip())
+    iv = load_iv_history(
+        paths,
+        from_supabase=args.from_supabase,
+        source_priority=source_priority,
+        allow_mixed_pricing=args.allow_mixed_pricing,
+    )
+    log_iv_rows_per_ticker(iv)
     iv_start, iv_end = iv["as_of_date"].min(), iv["as_of_date"].max()
-    print(f"IV history: {len(iv)} rows | {iv_start.date()} → {iv_end.date()}")
+    print(f"IV history total: {len(iv)} rows | {iv_start.date()} → {iv_end.date()}")
     print(f"Tickers: {sorted(iv['ticker'].unique())}")
 
     # Clamp requested window to IV availability (never invent).

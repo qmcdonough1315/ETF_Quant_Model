@@ -59,7 +59,8 @@ def _try_options_trades(
         return "error", None, {"error": str(e)}
 
     try:
-        iv = load_iv_history(iv_csv, from_supabase=from_supabase)
+        iv_paths = [Path(iv_csv)] if iv_csv else None
+        iv = load_iv_history(iv_paths, from_supabase=from_supabase)
     except FileNotFoundError as e:
         return "uncovered", None, {"reason": str(e)}
     except Exception as e:  # noqa: BLE001

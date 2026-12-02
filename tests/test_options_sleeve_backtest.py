@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from modules.options_sleeve_backtest import (
     approximate_structure_value,
+    load_iv_history,
     point_in_time_ivr,
     resolve_iv_on_or_before,
     run_options_sleeve_backtest,
@@ -59,6 +62,181 @@ def _unit_prices(n: int = 120) -> pd.DataFrame:
             "XLC": 75 + idx * 0.02,
         },
         index=dates,
+    )
+
+
+def _write_iv_csv(path: Path, rows: list[dict]) -> None:
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def test_load_iv_history_merges_explicit_paths(tmp_path: Path):
+    core = tmp_path / "atm_iv_databento_core3.csv"
+    xlk = tmp_path / "atm_iv_databento_xlk.csv"
+    xlf = tmp_path / "atm_iv_databento_xlf.csv"
+    _write_iv_csv(
+        core,
+        [
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.2,
+                "source": "databento_cbbo",
+            },
+            {
+                "ticker": "QQQ",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.21,
+                "source": "databento_cbbo",
+            },
+        ],
+    )
+    _write_iv_csv(
+        xlk,
+        [
+            {
+                "ticker": "XLK",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.25,
+                "source": "databento_cbbo",
+            },
+        ],
+    )
+    _write_iv_csv(
+        xlf,
+        [
+            {
+                "ticker": "XLF",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.18,
+                "source": "databento_cbbo",
+            },
+        ],
+    )
+    hist = load_iv_history([core, xlk, xlf])
+    assert set(hist["ticker"]) == {"SPY", "QQQ", "XLK", "XLF"}
+    assert hist["iv_pricing"].eq("r0q0").all()
+
+
+def test_load_iv_history_source_priority_on_duplicate_date(tmp_path: Path):
+    databento = tmp_path / "atm_iv_databento_spy.csv"
+    bootstrap = tmp_path / "atm_iv_bootstrap.csv"
+    _write_iv_csv(
+        databento,
+        [
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-03-01",
+                "atm_iv": 0.22,
+                "source": "databento_cbbo",
+            },
+        ],
+    )
+    _write_iv_csv(
+        bootstrap,
+        [
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-03-01",
+                "atm_iv": 0.99,
+                "source": "thetadata_eod",
+            },
+        ],
+    )
+    hist = load_iv_history([bootstrap, databento])
+    row = hist.loc[hist["ticker"] == "SPY"].iloc[0]
+    assert row["atm_iv"] == pytest.approx(0.22)
+    assert row["source"] == "databento_cbbo"
+
+
+def test_load_iv_history_refuses_mixed_pricing(tmp_path: Path):
+    a = tmp_path / "atm_iv_databento_spy_a.csv"
+    b = tmp_path / "atm_iv_databento_spy_b.csv"
+    base = {
+        "ticker": "SPY",
+        "as_of_date": "2025-01-02",
+        "atm_iv": 0.2,
+        "source": "databento_cbbo",
+    }
+    _write_iv_csv(a, [{**base, "iv_pricing": "r0q0"}])
+    _write_iv_csv(
+        b,
+        [
+            {
+                **base,
+                "as_of_date": "2025-01-03",
+                "iv_pricing": "r1q1",
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="mixes iv_pricing"):
+        load_iv_history([a, b])
+
+
+def test_load_iv_history_from_supabase_skips_local(tmp_path: Path, monkeypatch):
+    local = tmp_path / "atm_iv_bootstrap.csv"
+    _write_iv_csv(
+        local,
+        [
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.5,
+                "source": "thetadata_eod",
+            },
+        ],
+    )
+
+    def _fake_fetch() -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {
+                    "ticker": "QQQ",
+                    "as_of_date": "2025-02-01",
+                    "atm_iv": 0.17,
+                    "source": "databento_cbbo",
+                },
+            ]
+        )
+
+    monkeypatch.setattr(
+        "modules.options_sleeve_backtest._fetch_iv_from_supabase",
+        _fake_fetch,
+    )
+    hist = load_iv_history([local], from_supabase=True)
+    assert list(hist["ticker"]) == ["QQQ"]
+    assert hist["atm_iv"].iloc[0] == pytest.approx(0.17)
+
+
+def test_load_iv_history_stable_ordering(tmp_path: Path):
+    p = tmp_path / "atm_iv_databento_core3.csv"
+    _write_iv_csv(
+        p,
+        [
+            {
+                "ticker": "QQQ",
+                "as_of_date": "2025-01-03",
+                "atm_iv": 0.2,
+                "source": "databento_cbbo",
+            },
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-01-02",
+                "atm_iv": 0.19,
+                "source": "databento_cbbo",
+            },
+            {
+                "ticker": "SPY",
+                "as_of_date": "2025-01-04",
+                "atm_iv": 0.18,
+                "source": "thetadata_eod",
+            },
+        ],
+    )
+    first = load_iv_history([p])
+    second = load_iv_history([p])
+    pd.testing.assert_frame_equal(
+        first.reset_index(drop=True),
+        second.reset_index(drop=True),
     )
 
 

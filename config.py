@@ -410,6 +410,10 @@ OPTIONS_BACKTEST_HOLD_DTE = 37  # mid of 30–45 window
 OPTIONS_BACKTEST_OTM_PCT_25D = 0.045
 OPTIONS_BACKTEST_OTM_PCT_18D = 0.065
 OPTIONS_BACKTEST_IV_LOOKBACK_DAYS = 365
+# Skip entry / marks when latest stored IV is older than this many sessions.
+OPTIONS_BACKTEST_MAX_IV_STALE_DAYS = 5
+# point_in_time_ivr needs at least this many ATM IV rows in the lookback window.
+OPTIONS_BACKTEST_IVR_MIN_OBS = 120
 
 # Wave E — assignment / pin / ex-div (see OPTIONS_RISK_OPS.md)
 # Block new short-call risk when an ex-div falls within this many calendar days.

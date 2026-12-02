@@ -148,31 +148,34 @@ def main() -> None:
     prices = fetch_daily_prices(tickers, dl_start, use_end.strftime("%Y-%m-%d"))
     print(f"Daily prices: {prices.shape[0]} sessions × {prices.shape[1]} names")
 
+    phase1_run = run_options_sleeve_backtest(
+        iv,
+        prices,
+        start=str(use_start.date()),
+        end=str(use_end.date()),
+        mode="phase1",
+        capital_usd=capital,
+    )
+    always_skip_run = run_options_sleeve_backtest(
+        iv,
+        prices,
+        start=str(use_start.date()),
+        end=str(use_end.date()),
+        mode="always_skip",
+        capital_usd=capital,
+    )
+    naive_run = run_options_sleeve_backtest(
+        iv,
+        prices,
+        start=str(use_start.date()),
+        end=str(use_end.date()),
+        mode="naive_short_put",
+        capital_usd=capital,
+    )
     runs = {
-        "phase1_rules": run_options_sleeve_backtest(
-            iv,
-            prices,
-            start=str(use_start.date()),
-            end=str(use_end.date()),
-            mode="phase1",
-            capital_usd=capital,
-        ),
-        "always_skip": run_options_sleeve_backtest(
-            iv,
-            prices,
-            start=str(use_start.date()),
-            end=str(use_end.date()),
-            mode="always_skip",
-            capital_usd=capital,
-        ),
-        "naive_short_put": run_options_sleeve_backtest(
-            iv,
-            prices,
-            start=str(use_start.date()),
-            end=str(use_end.date()),
-            mode="naive_short_put",
-            capital_usd=capital,
-        ),
+        "phase1_rules": phase1_run.trades,
+        "always_skip": always_skip_run.trades,
+        "naive_short_put": naive_run.trades,
     }
 
     spy = prices["SPY"] if "SPY" in prices.columns else None
@@ -199,6 +202,29 @@ def main() -> None:
         lambda v: "n/a" if pd.isna(v) else f"${v:,.2f}"
     )
     print(show.to_string(index=False))
+
+    def _print_skip_summary(label: str, skip_map: dict[str, int], by_ticker: dict) -> None:
+        if not skip_map:
+            return
+        print(f"\nSkip summary ({label}):")
+        for reason, count in sorted(skip_map.items()):
+            print(f"  {reason}: {count}")
+        if by_ticker:
+            print("  by ticker:")
+            for ticker, reasons in sorted(by_ticker.items()):
+                parts = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+                print(f"    {ticker}: {parts}")
+
+    _print_skip_summary(
+        "phase1_rules",
+        phase1_run.skips_by_reason,
+        phase1_run.skips_by_ticker,
+    )
+    _print_skip_summary(
+        "naive_short_put",
+        naive_run.skips_by_reason,
+        naive_run.skips_by_ticker,
+    )
 
     phase = runs["phase1_rules"]
     if not phase.empty:

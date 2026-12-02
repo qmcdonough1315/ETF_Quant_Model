@@ -94,7 +94,7 @@ def _try_options_trades(
             end=str(use_end.date()),
             mode="phase1",
             capital_usd=float(options_book_usd),
-        )
+        ).trades
     except Exception as e:  # noqa: BLE001
         return "error", None, {"error": str(e)}
 

@@ -121,6 +121,29 @@ def _num(value) -> Optional[float]:
     return out
 
 
+def _iv_pricing_needs_reprice(value) -> bool:
+    """True when a row should be recomputed (missing iv_pricing or r0q0)."""
+    if value is None:
+        return True
+    try:
+        if pd.isna(value):
+            return True
+    except (TypeError, ValueError):
+        pass
+    label = str(value).strip().lower()
+    if not label:
+        return True
+    if label == "dtb3_ttm":
+        return False
+    return True
+
+
+def _blank_r0q0(payload: dict) -> None:
+    payload["atm_iv_r0q0"] = float("nan")
+    payload["call_iv_r0q0"] = float("nan")
+    payload["put_iv_r0q0"] = float("nan")
+
+
 def _side_iv(
     price: Optional[float],
     spot: Optional[float],
@@ -149,14 +172,26 @@ def reprice_frame(
     frame: pd.DataFrame,
     rate_by_date: dict[date, float],
     dividend_yield=trailing_dividend_yield,
-) -> pd.DataFrame:
-    """Return a new frame. ``frame`` is not modified."""
+) -> tuple[pd.DataFrame, int, int]:
+    """Return a new frame plus (repriced, already_priced) counts. ``frame`` is not modified."""
     rows = []
     columns = list(frame.columns)
+    n_repriced = 0
+    n_already_priced = 0
     for record in frame.itertuples(index=False, name=None):
         values = dict(zip(columns, record))
         as_of = _as_date(values.get("as_of_date"))
         ticker = str(values.get("ticker")).upper()
+        if not _iv_pricing_needs_reprice(values.get("iv_pricing")):
+            payload = dict(values)
+            payload["as_of_date"] = (
+                as_of.isoformat() if as_of is not None else payload.get("as_of_date")
+            )
+            payload["ticker"] = ticker
+            _blank_r0q0(payload)
+            rows.append(payload)
+            n_already_priced += 1
+            continue
         spot = _num(values.get("spot"))
         dte = _num(values.get("dte"))
         call_mid = _num(values.get("call_mid"))
@@ -192,8 +227,9 @@ def reprice_frame(
         payload["dividend_yield"] = q
         payload["iv_pricing"] = "dtb3_ttm"
         rows.append(payload)
+        n_repriced += 1
     out = pd.DataFrame.from_records(rows)
-    return _column_order(out, list(frame.columns))
+    return _column_order(out, list(frame.columns)), n_repriced, n_already_priced
 
 
 def _column_order(frame: pd.DataFrame, original: list[str]) -> pd.DataFrame:
@@ -299,10 +335,13 @@ def reprice_files(paths: list[Path]) -> int:
         return 1
     # Price every frame before opening an output, so a later failure cannot
     # leave a partial sibling behind.
-    ready: list[tuple[Path, pd.DataFrame]] = []
+    ready: list[tuple[Path, pd.DataFrame, int, int]] = []
     for path, frame in loaded:
-        ready.append((path, reprice_frame(frame, rates, trailing_dividend_yield)))
-    for path, out in ready:
+        out, n_repriced, n_already_priced = reprice_frame(
+            frame, rates, trailing_dividend_yield
+        )
+        ready.append((path, out, n_repriced, n_already_priced))
+    for path, out, n_repriced, n_already_priced in ready:
         dest = repriced_path(path)
         if dest.resolve() == path.resolve():
             print(f"[reprice] refuse to overwrite {path}", file=sys.stderr)
@@ -311,6 +350,10 @@ def reprice_files(paths: list[Path]) -> int:
         tmp = dest.with_name(f".{dest.name}.tmp")
         out.to_csv(tmp, index=False)
         tmp.replace(dest)
+        print(
+            f"[reprice] {path.name}: repriced={n_repriced} "
+            f"already_priced={n_already_priced}"
+        )
         print(f"[reprice] wrote {len(out)} rows → {dest}")
         _print_changes(path.name, out)
     return 0

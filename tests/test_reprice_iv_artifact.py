@@ -183,6 +183,41 @@ def test_discover_covers_core3_sector_and_theta_with_mids(tmp_path, capsys):
     assert bare.read_text().startswith("as_of_date,ticker,atm_iv")
 
 
+def test_reprice_mixed_frame_skips_dtb3_ttm_reprices_r0q0(tmp_path, capsys):
+    mod = _load()
+    as_of = date(2024, 6, 14)
+    rate, q, vol = 0.05, 0.01, 0.25
+    priced = _quote(as_of, "XLF", rate=rate, q=q, vol=vol)
+    priced["iv_pricing"] = "dtb3_ttm"
+    priced["rate"] = rate
+    priced["dividend_yield"] = q
+    unpriced = _quote(as_of, "XLK", rate=0.0, q=0.0, vol=0.2)
+    unpriced["iv_pricing"] = "r0q0"
+    src = tmp_path / "atm_iv_databento_mixed.csv"
+    _write(src, [priced, unpriced])
+
+    mod.fetch_dtb3_rate_by_date = lambda *_a, **_k: {as_of: rate}
+    mod.trailing_dividend_yield = lambda *_a, **_k: q
+    assert mod.reprice_files([src]) == 0
+    out = pd.read_csv(tmp_path / "atm_iv_databento_mixed_repriced.csv")
+    xlf = out.loc[out["ticker"] == "XLF"].iloc[0]
+    xlk = out.loc[out["ticker"] == "XLK"].iloc[0]
+    assert xlf["iv_pricing"] == "dtb3_ttm"
+    assert abs(xlf["atm_iv"] - priced["atm_iv"]) < 1e-8
+    assert abs(xlf["call_iv"] - priced["call_iv"]) < 1e-8
+    assert abs(xlf["put_iv"] - priced["put_iv"]) < 1e-8
+    assert abs(xlf["rate"] - rate) < 1e-8
+    assert abs(xlf["dividend_yield"] - q) < 1e-8
+    assert pd.isna(xlf["atm_iv_r0q0"])
+    assert pd.isna(xlf["call_iv_r0q0"])
+    assert pd.isna(xlf["put_iv_r0q0"])
+    assert xlk["iv_pricing"] == "dtb3_ttm"
+    assert abs(xlk["atm_iv"] - unpriced["_vol"]) < 2e-4
+    assert abs(xlk["atm_iv_r0q0"] - unpriced["atm_iv"]) < 1e-8
+    text = capsys.readouterr().out
+    assert "repriced=1 already_priced=1" in text
+
+
 def test_reprice_cli_has_no_upsert_flag():
     mod = _load()
     parser = mod.build_parser()

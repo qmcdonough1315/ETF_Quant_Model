@@ -92,7 +92,8 @@ def main() -> int:
     parser.add_argument(
         "--artifact",
         type=Path,
-        default=Path("/opt/cursor/artifacts/iv_coverage_report.md"),
+        default=None,
+        help="Markdown report (default: artifacts/iv_coverage/iv_coverage_<YYYY-MM-DD>.md)",
     )
     parser.add_argument(
         "--backfill-xlre",
@@ -101,6 +102,10 @@ def main() -> int:
     )
     parser.add_argument("--no-upsert", action="store_true")
     args = parser.parse_args()
+    if args.artifact is None:
+        args.artifact = Path(
+            f"artifacts/iv_coverage/iv_coverage_{date.today().isoformat()}.md"
+        )
 
     if args.iv_csv is not None:
         df = pd.read_csv(args.iv_csv)

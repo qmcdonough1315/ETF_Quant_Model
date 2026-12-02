@@ -15,8 +15,12 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import subprocess
+from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import pandas as pd
 import yfinance as yf
@@ -24,6 +28,7 @@ import yfinance as yf
 import config
 from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 from modules.options_sleeve_backtest import (
+    SleeveBacktestResult,
     load_iv_history,
     log_iv_rows_per_ticker,
     run_options_sleeve_backtest,
@@ -46,6 +51,140 @@ LIMITATIONS (read before trusting numbers)
   option_iv_history (Wave E / #8). We never synthesize IVR.
 - Ignores early exercise, pin, ex-div, borrow, and assignment (see future #11).
 """
+
+
+def default_options_sleeve_artifact(period_id: str, *, as_of: Optional[date] = None) -> Path:
+    day = (as_of or date.today()).isoformat()
+    return Path(f"artifacts/options_sleeve/{period_id}_{day}.md")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _git_head() -> Optional[str]:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return out.strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _collect_options_knobs() -> dict[str, Any]:
+    knobs: dict[str, Any] = {}
+    for name in dir(config):
+        if name.startswith("OPTIONS_"):
+            knobs[name] = getattr(config, name)
+    return dict(sorted(knobs.items()))
+
+
+def _iv_input_files(
+    paths: list[Path] | None,
+    *,
+    from_supabase: bool,
+    iv_row_count: int,
+) -> list[dict[str, Any]]:
+    if from_supabase:
+        return [
+            {
+                "path": "supabase:option_iv_history",
+                "sha256": None,
+                "row_count": iv_row_count,
+            }
+        ]
+    entries: list[dict[str, Any]] = []
+    if not paths:
+        return entries
+    for path in paths:
+        if path.name.endswith(".gaps.csv"):
+            continue
+        raw = pd.read_csv(path)
+        entries.append(
+            {
+                "path": str(path),
+                "sha256": _sha256_file(path),
+                "row_count": int(len(raw)),
+            }
+        )
+    return entries
+
+
+def _iv_by_ticker(history: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    by_ticker: dict[str, dict[str, Any]] = {}
+    for ticker in sorted(history["ticker"].astype(str).str.upper().unique()):
+        sub = history.loc[history["ticker"].astype(str).str.upper() == ticker]
+        dates = sub["as_of_date"]
+        by_ticker[ticker] = {
+            "row_count": int(len(sub)),
+            "first_date": dates.min().date().isoformat() if len(sub) else None,
+            "last_date": dates.max().date().isoformat() if len(sub) else None,
+        }
+    return by_ticker
+
+
+def _iv_pricing_by_ticker(history: pd.DataFrame) -> dict[str, Any]:
+    if "iv_pricing" not in history.columns:
+        return {}
+    out: dict[str, Any] = {}
+    for ticker in sorted(history["ticker"].astype(str).str.upper().unique()):
+        sub = history.loc[history["ticker"].astype(str).str.upper() == ticker, "iv_pricing"]
+        vals = sorted({str(v) for v in sub.dropna().unique()})
+        if not vals:
+            continue
+        out[ticker] = vals[0] if len(vals) == 1 else vals
+    return out
+
+
+def _skip_payload(label: str, result: SleeveBacktestResult) -> dict[str, Any]:
+    return {
+        "mode": label,
+        "by_reason": dict(result.skips_by_reason),
+        "by_ticker": result.skips_by_ticker,
+    }
+
+
+def build_options_sleeve_summary(
+    *,
+    period_id: str,
+    window_start: pd.Timestamp,
+    window_end: pd.Timestamp,
+    iv: pd.DataFrame,
+    iv_paths: list[Path] | None,
+    from_supabase: bool,
+    source_priority: tuple[str, ...],
+    capital_usd: float,
+    phase1_run: SleeveBacktestResult,
+    naive_run: SleeveBacktestResult,
+) -> dict[str, Any]:
+    return {
+        "period_id": period_id,
+        "window_start": window_start.date().isoformat(),
+        "window_end": window_end.date().isoformat(),
+        "iv_history_rows": int(len(iv)),
+        "iv_history_span": {
+            "start": iv["as_of_date"].min().date().isoformat(),
+            "end": iv["as_of_date"].max().date().isoformat(),
+        },
+        "input_files": _iv_input_files(iv_paths, from_supabase=from_supabase, iv_row_count=len(iv)),
+        "iv_by_ticker": _iv_by_ticker(iv),
+        "source_priority": list(source_priority),
+        "iv_pricing_by_ticker": _iv_pricing_by_ticker(iv),
+        "options_knobs": _collect_options_knobs(),
+        "sleeve_capital_usd": capital_usd,
+        "git_commit": _git_head(),
+        "skips": [
+            _skip_payload("phase1_rules", phase1_run),
+            _skip_payload("naive_short_put", naive_run),
+        ],
+    }
 
 
 def resolve_period(period_id: Optional[str]) -> tuple[str, Optional[str], Optional[str]]:
@@ -118,8 +257,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--artifact",
-        default="/opt/cursor/artifacts/options_sleeve_backtest_metrics.md",
-        help="Markdown metrics table path",
+        default=None,
+        help=(
+            "Markdown metrics path (default: "
+            "artifacts/options_sleeve/<period>_<YYYY-MM-DD>.md)"
+        ),
     )
     parser.add_argument("--capital", type=float, default=None)
     args = parser.parse_args()
@@ -270,7 +412,11 @@ def main() -> None:
             ].to_string(index=False)
         )
 
-    artifact = Path(args.artifact)
+    artifact = (
+        Path(args.artifact)
+        if args.artifact
+        else default_options_sleeve_artifact(period_id)
+    )
     artifact.parent.mkdir(parents=True, exist_ok=True)
 
     def _md_table(df: pd.DataFrame) -> str:
@@ -302,7 +448,22 @@ def main() -> None:
         exit_df = phase["exit_reason"].value_counts().rename_axis("exit_reason").reset_index(name="count")
         lines.extend(["", "## Phase 1 exit reasons", "", _md_table(exit_df)])
     artifact.write_text("\n".join(lines))
+    summary_path = artifact.parent / "summary.json"
+    summary_payload = build_options_sleeve_summary(
+        period_id=period_id,
+        window_start=use_start,
+        window_end=use_end,
+        iv=iv,
+        iv_paths=paths,
+        from_supabase=args.from_supabase,
+        source_priority=source_priority,
+        capital_usd=capital,
+        phase1_run=phase1_run,
+        naive_run=naive_run,
+    )
+    summary_path.write_text(json.dumps(summary_payload, indent=2, sort_keys=True))
     print(f"\nWrote artifact: {artifact}")
+    print(f"Wrote summary: {summary_path}")
 
 
 if __name__ == "__main__":

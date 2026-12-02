@@ -4,8 +4,8 @@
 Default mode selects a single factor_predictions row (connectivity).
 
 --freshness checks, without writing:
-  iv        option_iv_history max(as_of_date) for SPY, QQQ, and IWM is within
-            5 weekdays of last_settled_eod_date()
+  iv        option_iv_history max(as_of_date) for all Phase 1 tickers (14);
+            SPY, QQQ, and IWM fail the job when stale; the other 11 warn only
   factors   factor_predictions has a row for today's execution_date
   all       both (default)
 
@@ -192,10 +192,12 @@ def run_freshness(
     if settled is None:
         settled = last_settled_eod_date()
 
+    from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
+
     failed = False
     try:
         if check_iv:
-            for ticker in IV_TICKERS:
+            for ticker in PHASE1_OPTIONABLE_ETFS:
                 max_as_of, count = iv_snapshot(client, ticker)
                 if max_as_of is None:
                     gap_text = "none"
@@ -212,8 +214,16 @@ def run_freshness(
                     f"settled={settled.isoformat()} weekday_gap={gap_text}"
                 )
                 if not fresh:
-                    failed = True
-                    print(f"::error::option_iv_history freshness check failed for {ticker}")
+                    if ticker in IV_TICKERS:
+                        failed = True
+                        print(
+                            f"::error::option_iv_history freshness check failed for {ticker}"
+                        )
+                    else:
+                        print(
+                            "::warning::option_iv_history freshness check stale "
+                            f"for {ticker}"
+                        )
         if check_factors:
             rows = factor_row_count(client, run_date)
             print(

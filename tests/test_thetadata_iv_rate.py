@@ -600,3 +600,17 @@ def test_sql_and_workflows_expose_pricing_columns():
     for name in ("iv_refresh.yml", "weekly_run.yml"):
         text = (root / ".github" / "workflows" / name).read_text()
         assert "FRED_API_KEY: ${{ secrets.FRED_API_KEY }}" in text
+
+
+def test_option_iv_rank_latest_view_one_row_per_ticker():
+    root = Path(__file__).resolve().parents[1]
+    sql = (root / "supabase_option_iv_history.sql").read_text().lower()
+    assert "option_iv_rank_latest_v2" not in sql
+    view_start = sql.index("create or replace view public.option_iv_rank_latest")
+    view_block = sql[view_start : view_start + 2500]
+    assert "partition by ticker" in view_block
+    assert "partition by ticker, source" not in view_block
+    assert "databento_cbbo" in view_block
+    assert "thetadata_eod" in view_block
+    assert "coalesce(h.iv_pricing, 'r0q0')" in view_block
+    assert " iv_pricing," in view_block

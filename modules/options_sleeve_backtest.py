@@ -13,7 +13,8 @@ Honest / crude by design:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Literal, Optional
 
@@ -50,6 +51,36 @@ class SleeveTradeResult:
     pnl_usd: float
     exit_reason: ExitReason
     max_loss_usd: float
+    stale_iv_mark_days: int = 0
+
+
+@dataclass(frozen=True)
+class SleeveBacktestResult:
+    trades: pd.DataFrame
+    skips_by_reason: dict[str, int] = field(default_factory=dict)
+    skips_by_ticker: dict[str, dict[str, int]] = field(default_factory=dict)
+
+
+class _SkipLedger:
+    def __init__(self) -> None:
+        self.by_reason: dict[str, int] = defaultdict(int)
+        self.by_ticker: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+
+    def record(self, ticker: str, reason: str, count: int = 1) -> None:
+        if count <= 0:
+            return
+        t = str(ticker).upper()
+        self.by_reason[reason] += count
+        self.by_ticker[t][reason] += count
+
+    def as_result_maps(
+        self,
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+        by_reason = dict(self.by_reason)
+        by_ticker = {
+            t: dict(reasons) for t, reasons in sorted(self.by_ticker.items())
+        }
+        return by_reason, by_ticker
 
 
 def load_iv_history(
@@ -93,6 +124,10 @@ def load_iv_history(
     out["atm_iv"] = pd.to_numeric(out["atm_iv"], errors="coerce")
     if "spot" in out.columns:
         out["spot"] = pd.to_numeric(out["spot"], errors="coerce")
+    if "rate" in out.columns:
+        out["rate"] = pd.to_numeric(out["rate"], errors="coerce")
+    if "dividend_yield" in out.columns:
+        out["dividend_yield"] = pd.to_numeric(out["dividend_yield"], errors="coerce")
     out = out.dropna(subset=["ticker", "as_of_date", "atm_iv"])
     out = out.sort_values(["ticker", "as_of_date"]).drop_duplicates(
         ["ticker", "as_of_date"], keep="last"
@@ -151,19 +186,76 @@ def point_in_time_ivr(
     window = history.loc[mask, "atm_iv"]
     if window.empty:
         return None
+    min_obs = int(getattr(config, "OPTIONS_BACKTEST_IVR_MIN_OBS", 120))
+    if len(window) < min_obs:
+        return None
     return iv_rank_from_series(window)
 
 
-def atm_iv_on_or_before(
-    history: pd.DataFrame, ticker: str, as_of: pd.Timestamp
-) -> Optional[float]:
+def _trading_days_after(earlier: pd.Timestamp, later: pd.Timestamp) -> int:
+    """Strict trading sessions after ``earlier`` through ``later`` inclusive."""
+    earlier = pd.Timestamp(earlier).normalize()
+    later = pd.Timestamp(later).normalize()
+    if later <= earlier:
+        return 0
+    return len(pd.bdate_range(earlier + pd.Timedelta(days=1), later))
+
+
+def _mark_rate_and_div(row: pd.Series) -> tuple[float, float]:
+    pricing = str(row.get("iv_pricing", "r0q0") or "r0q0").lower()
+    if pricing == "dtb3_ttm":
+        rate = row.get("rate", 0.0)
+        q = row.get("dividend_yield", 0.0)
+        r = float(rate) if pd.notna(rate) else 0.0
+        d = float(q) if pd.notna(q) else 0.0
+        return r, d
+    return 0.0, 0.0
+
+
+@dataclass(frozen=True)
+class IvLookup:
+    row: Optional[pd.Series]
+    miss_reason: Optional[Literal["missing", "stale"]] = None
+
+
+def resolve_iv_on_or_before(
+    history: pd.DataFrame,
+    ticker: str,
+    as_of: pd.Timestamp,
+    *,
+    max_stale_days: Optional[int] = None,
+) -> IvLookup:
     as_of = pd.Timestamp(as_of).normalize()
+    stale_limit = int(
+        max_stale_days
+        if max_stale_days is not None
+        else getattr(config, "OPTIONS_BACKTEST_MAX_IV_STALE_DAYS", 5)
+    )
     sub = history.loc[
         (history["ticker"] == ticker.upper()) & (history["as_of_date"] <= as_of)
     ]
     if sub.empty:
+        return IvLookup(row=None, miss_reason="missing")
+    row = sub.iloc[-1]
+    gap = _trading_days_after(pd.Timestamp(row["as_of_date"]), as_of)
+    if gap > stale_limit:
+        return IvLookup(row=None, miss_reason="stale")
+    return IvLookup(row=row, miss_reason=None)
+
+
+def atm_iv_on_or_before(
+    history: pd.DataFrame,
+    ticker: str,
+    as_of: pd.Timestamp,
+    *,
+    max_stale_days: Optional[int] = None,
+) -> Optional[float]:
+    hit = resolve_iv_on_or_before(
+        history, ticker, as_of, max_stale_days=max_stale_days
+    )
+    if hit.row is None:
         return None
-    return float(sub.iloc[-1]["atm_iv"])
+    return float(hit.row["atm_iv"])
 
 
 def trailing_return_composites(
@@ -202,12 +294,36 @@ def _otm_pct_for_delta(abs_delta: float) -> float:
     return float(getattr(config, "OPTIONS_BACKTEST_OTM_PCT_18D", 0.065))
 
 
-def _bs_put(spot: float, strike: float, t_years: float, iv: float) -> float:
-    return float(black_scholes_price(spot, strike, t_years, 0.0, iv, "put"))
+def _bs_put(
+    spot: float,
+    strike: float,
+    t_years: float,
+    iv: float,
+    *,
+    rate: float = 0.0,
+    dividend_yield: float = 0.0,
+) -> float:
+    return float(
+        black_scholes_price(
+            spot, strike, t_years, rate, iv, "put", dividend_yield=dividend_yield
+        )
+    )
 
 
-def _bs_call(spot: float, strike: float, t_years: float, iv: float) -> float:
-    return float(black_scholes_price(spot, strike, t_years, 0.0, iv, "call"))
+def _bs_call(
+    spot: float,
+    strike: float,
+    t_years: float,
+    iv: float,
+    *,
+    rate: float = 0.0,
+    dividend_yield: float = 0.0,
+) -> float:
+    return float(
+        black_scholes_price(
+            spot, strike, t_years, rate, iv, "call", dividend_yield=dividend_yield
+        )
+    )
 
 
 def approximate_structure_value(
@@ -218,6 +334,8 @@ def approximate_structure_value(
     width: float,
     short_delta: float,
     dte: float,
+    rate: float = 0.0,
+    dividend_yield: float = 0.0,
 ) -> Optional[float]:
     """
     Mark of the short credit package as a *debit to close* (positive = costs money).
@@ -235,11 +353,15 @@ def approximate_structure_value(
         long_k = short_k - width
         if long_k <= 0:
             return None
-        value += _bs_put(spot, short_k, t, iv) - _bs_put(spot, long_k, t, iv)
+        value += _bs_put(
+            spot, short_k, t, iv, rate=rate, dividend_yield=dividend_yield
+        ) - _bs_put(spot, long_k, t, iv, rate=rate, dividend_yield=dividend_yield)
     if structure in {"bear_call_spread", "iron_condor"}:
         short_k = spot * (1.0 + otm)
         long_k = short_k + width
-        value += _bs_call(spot, short_k, t, iv) - _bs_call(spot, long_k, t, iv)
+        value += _bs_call(
+            spot, short_k, t, iv, rate=rate, dividend_yield=dividend_yield
+        ) - _bs_call(spot, long_k, t, iv, rate=rate, dividend_yield=dividend_yield)
     if value <= 0 or not np.isfinite(value):
         return None
     return float(value)
@@ -317,6 +439,12 @@ def simulate_credit_trade(
     else:
         budget = float(capital_budget)
 
+    entry_date = pd.Timestamp(entry_date).normalize()
+    entry_iv_hit = resolve_iv_on_or_before(iv_history, ticker, entry_date)
+    if entry_iv_hit.row is None:
+        return None
+    entry_rate, entry_q = _mark_rate_and_div(entry_iv_hit.row)
+
     width = preferred_width(ticker, entry_spot)
     mid_credit = approximate_structure_value(
         structure,
@@ -325,6 +453,8 @@ def simulate_credit_trade(
         width=width,
         short_delta=short_delta,
         dte=hold_dte,
+        rate=entry_rate,
+        dividend_yield=entry_q,
     )
     if mid_credit is None:
         return None
@@ -342,7 +472,6 @@ def simulate_credit_trade(
     if qty < 1:
         return None
 
-    entry_date = pd.Timestamp(entry_date).normalize()
     expiry = entry_date + pd.Timedelta(days=hold_dte)
     path = price_path.loc[(price_path.index > entry_date) & (price_path.index <= expiry)]
     if path.empty:
@@ -354,6 +483,8 @@ def simulate_credit_trade(
     exit_date = path.index[-1]
     exit_reason: ExitReason = "expiry"
     close_cost = credit  # fallback
+    stale_iv_mark_days = 0
+    last_mark = mid_credit
 
     for dt, spot in path.items():
         remaining = max((expiry - pd.Timestamp(dt)).days, 0)
@@ -368,17 +499,27 @@ def simulate_credit_trade(
             exit_date = pd.Timestamp(dt)
             exit_reason = "expiry"
             break
-        iv = atm_iv_on_or_before(iv_history, ticker, pd.Timestamp(dt)) or entry_iv
-        mark = approximate_structure_value(
-            structure,
-            float(spot),
-            float(iv),
-            width=width,
-            short_delta=short_delta,
-            dte=remaining,
-        )
+        iv_hit = resolve_iv_on_or_before(iv_history, ticker, pd.Timestamp(dt))
+        if iv_hit.miss_reason == "stale":
+            stale_iv_mark_days += 1
+            mark = last_mark
+        elif iv_hit.row is None:
+            continue
+        else:
+            mark_rate, mark_q = _mark_rate_and_div(iv_hit.row)
+            mark = approximate_structure_value(
+                structure,
+                float(spot),
+                float(iv_hit.row["atm_iv"]),
+                width=width,
+                short_delta=short_delta,
+                dte=remaining,
+                rate=mark_rate,
+                dividend_yield=mark_q,
+            )
         if mark is None:
             continue
+        last_mark = mark
         if mark <= tp_level:
             close_cost = mark
             exit_date = pd.Timestamp(dt)
@@ -404,15 +545,24 @@ def simulate_credit_trade(
             )
             exit_reason = "expiry"
         else:
-            iv = atm_iv_on_or_before(iv_history, ticker, pd.Timestamp(last_dt)) or entry_iv
-            mark = approximate_structure_value(
-                structure,
-                last_spot,
-                float(iv),
-                width=width,
-                short_delta=short_delta,
-                dte=max(remaining, 1),
-            )
+            iv_hit = resolve_iv_on_or_before(iv_history, ticker, pd.Timestamp(last_dt))
+            if iv_hit.miss_reason == "stale":
+                stale_iv_mark_days += 1
+                mark = last_mark
+            elif iv_hit.row is not None:
+                mark_rate, mark_q = _mark_rate_and_div(iv_hit.row)
+                mark = approximate_structure_value(
+                    structure,
+                    last_spot,
+                    float(iv_hit.row["atm_iv"]),
+                    width=width,
+                    short_delta=short_delta,
+                    dte=max(remaining, 1),
+                    rate=mark_rate,
+                    dividend_yield=mark_q,
+                )
+            else:
+                mark = last_mark
             close_cost = mark if mark is not None else credit
             exit_reason = "expiry"
         exit_date = pd.Timestamp(last_dt)
@@ -432,6 +582,7 @@ def simulate_credit_trade(
         pnl_usd=float(pnl),
         exit_reason=exit_reason,
         max_loss_usd=float(max_loss_per * qty),
+        stale_iv_mark_days=stale_iv_mark_days,
     )
 
 
@@ -452,7 +603,7 @@ def run_options_sleeve_backtest(
     mode: Literal["phase1", "always_skip", "naive_short_put"] = "phase1",
     kill_switch_active: bool = False,
     capital_usd: Optional[float] = None,
-) -> pd.DataFrame:
+) -> SleeveBacktestResult:
     """
     Monthly entry loop over Phase 1 names.
 
@@ -475,13 +626,13 @@ def run_options_sleeve_backtest(
     iv_max = pd.Timestamp(iv_history["as_of_date"].max())
     start_ts = pd.Timestamp(start) if start else iv_min
     end_ts = pd.Timestamp(end) if end else iv_max
-    # Need lookback for IVR — skip first ~60 calendar days of the IV sample.
-    trade_start = max(start_ts, iv_min + pd.Timedelta(days=60))
+    trade_start = max(start_ts, iv_min)
 
     sessions = prices.index[(prices.index >= trade_start) & (prices.index <= end_ts)]
     entries = [d for d in _month_ends(sessions) if trade_start <= d <= end_ts]
 
     trades: list[SleeveTradeResult] = []
+    ledger = _SkipLedger()
     for entry in entries:
         composites = trailing_return_composites(prices, entry, universe=universe)
         for ticker in universe:
@@ -500,14 +651,21 @@ def run_options_sleeve_backtest(
                 spot = float(spot_series.loc[entry])
                 entry_eff = entry
 
-            iv = atm_iv_on_or_before(iv_history, ticker, entry_eff)
-            if iv is None:
+            iv_hit = resolve_iv_on_or_before(iv_history, ticker, entry_eff)
+            if iv_hit.miss_reason == "stale":
+                ledger.record(ticker, "stale_iv")
                 continue
+            if iv_hit.miss_reason == "missing" or iv_hit.row is None:
+                ledger.record(ticker, "no_iv")
+                continue
+            iv = float(iv_hit.row["atm_iv"])
             ivr = point_in_time_ivr(iv_history, ticker, entry_eff)
             if ivr is None and mode == "phase1":
+                ledger.record(ticker, "insufficient_ivr")
                 continue
 
             if mode == "always_skip":
+                ledger.record(ticker, "mode_skip")
                 continue
             if mode == "naive_short_put":
                 structure: Structure = "bull_put_spread"
@@ -524,6 +682,7 @@ def run_options_sleeve_backtest(
                     kill_switch_active=kill_switch_active,
                 )
                 if signal.structure in {"skip_low_iv", "skip_kill_switch"}:
+                    ledger.record(ticker, signal.structure)
                     continue
                 structure = signal.structure
                 short_delta = signal.short_delta
@@ -540,7 +699,12 @@ def run_options_sleeve_backtest(
                 capital_budget=per_trade_budget,
             )
             if result is None:
+                ledger.record(ticker, "simulate_failed")
                 continue
+            if result.stale_iv_mark_days:
+                ledger.record(
+                    ticker, "stale_iv_mark_days", result.stale_iv_mark_days
+                )
             trades.append(
                 SleeveTradeResult(
                     entry_date=result.entry_date,
@@ -558,24 +722,33 @@ def run_options_sleeve_backtest(
                 )
             )
 
+    skip_by_reason, skip_by_ticker = ledger.as_result_maps()
+    columns = [
+        "entry_date",
+        "exit_date",
+        "ticker",
+        "structure",
+        "iv_rank",
+        "composite",
+        "credit",
+        "width",
+        "qty",
+        "pnl_usd",
+        "exit_reason",
+        "max_loss_usd",
+        "stale_iv_mark_days",
+    ]
     if not trades:
-        return pd.DataFrame(
-            columns=[
-                "entry_date",
-                "exit_date",
-                "ticker",
-                "structure",
-                "iv_rank",
-                "composite",
-                "credit",
-                "width",
-                "qty",
-                "pnl_usd",
-                "exit_reason",
-                "max_loss_usd",
-            ]
+        return SleeveBacktestResult(
+            trades=pd.DataFrame(columns=columns),
+            skips_by_reason=skip_by_reason,
+            skips_by_ticker=skip_by_ticker,
         )
-    return pd.DataFrame([t.__dict__ for t in trades])
+    return SleeveBacktestResult(
+        trades=pd.DataFrame([t.__dict__ for t in trades]),
+        skips_by_reason=skip_by_reason,
+        skips_by_ticker=skip_by_ticker,
+    )
 
 
 def summarize_sleeve_runs(

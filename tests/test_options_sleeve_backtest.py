@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from modules.options_sleeve_backtest import (
     approximate_structure_value,
     point_in_time_ivr,
+    resolve_iv_on_or_before,
     run_options_sleeve_backtest,
     simulate_credit_trade,
     summarize_sleeve_runs,
@@ -15,7 +17,7 @@ from modules.options_sleeve_backtest import (
 )
 
 
-def _unit_iv_history(n: int = 80) -> pd.DataFrame:
+def _unit_iv_history(n: int = 160) -> pd.DataFrame:
     # Deterministic fixture for unit tests (not production IV).
     dates = pd.bdate_range("2025-01-02", periods=n)
     rows = []
@@ -62,7 +64,7 @@ def _unit_prices(n: int = 120) -> pd.DataFrame:
 
 def test_point_in_time_ivr_uses_only_prior_rows():
     hist = _unit_iv_history()
-    as_of = hist["as_of_date"].iloc[40]
+    as_of = hist.loc[hist["ticker"] == "SPY", "as_of_date"].iloc[130]
     ivr = point_in_time_ivr(hist, "SPY", as_of)
     assert ivr is not None
     assert 0.0 <= ivr <= 100.0
@@ -114,6 +116,72 @@ def test_simulate_trade_respects_take_profit_or_expiry():
     assert res.exit_reason in {"take_profit", "stop", "expiry"}
 
 
+def test_put_spread_credit_uses_rate_and_dividend():
+    base = approximate_structure_value(
+        "bull_put_spread",
+        spot=100.0,
+        iv=0.2,
+        width=2.0,
+        short_delta=0.25,
+        dte=37,
+        rate=0.0,
+        dividend_yield=0.0,
+    )
+    rich = approximate_structure_value(
+        "bull_put_spread",
+        spot=100.0,
+        iv=0.2,
+        width=2.0,
+        short_delta=0.25,
+        dte=37,
+        rate=0.045,
+        dividend_yield=0.015,
+    )
+    assert base is not None and rich is not None
+    assert rich != pytest.approx(base)
+
+
+def test_stale_iv_gap_skips_entry(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config, "OPTIONS_BACKTEST_MAX_IV_STALE_DAYS", 5)
+    hist = _unit_iv_history(n=40)
+    spy = hist[hist["ticker"] == "SPY"].copy()
+    # Drop 10 trading sessions before the entry month-end so IV is stale.
+    spy = spy.iloc[:-10]
+    hist = pd.concat([hist[hist["ticker"] != "SPY"], spy], ignore_index=True)
+    px = _unit_prices()
+    entry = pd.Timestamp("2025-04-30")
+    assert entry in px.index or not px.loc[:entry].empty
+    hit = resolve_iv_on_or_before(hist, "SPY", entry)
+    assert hit.miss_reason == "stale"
+    run = run_options_sleeve_backtest(
+        hist,
+        px,
+        start="2025-04-01",
+        end="2025-04-30",
+        mode="naive_short_put",
+        universe=["SPY"],
+    )
+    assert run.trades.empty
+    assert run.skips_by_reason.get("stale_iv", 0) >= 1
+
+
+def test_point_in_time_ivr_needs_min_observations():
+    dates = pd.bdate_range("2025-01-02", periods=50)
+    hist = pd.DataFrame(
+        {
+            "as_of_date": list(dates) * 2,
+            "ticker": ["SPY"] * 50 + ["QQQ"] * 50,
+            "atm_iv": [0.2] * 100,
+            "spot": [100.0] * 100,
+        }
+    )
+    as_of = dates[-1]
+    assert point_in_time_ivr(hist, "SPY", as_of) is None
+    assert point_in_time_ivr(hist, "QQQ", as_of) is None
+
+
 def test_always_skip_has_zero_trades_phase1_can_trade():
     hist = _unit_iv_history()
     px = _unit_prices()
@@ -127,10 +195,14 @@ def test_always_skip_has_zero_trades_phase1_can_trade():
     naive = run_options_sleeve_backtest(
         hist, px, start=start, end=end, mode="naive_short_put", universe=["SPY", "QQQ", "XLK"]
     )
-    assert skip.empty
-    assert len(naive) >= len(phase)
+    assert skip.trades.empty
+    assert len(naive.trades) >= len(phase.trades)
     summary = summarize_sleeve_runs(
-        {"phase1_rules": phase, "always_skip": skip, "naive_short_put": naive},
+        {
+            "phase1_rules": phase.trades,
+            "always_skip": skip.trades,
+            "naive_short_put": naive.trades,
+        },
         capital_usd=25_000.0,
         spy_prices=px["SPY"],
         start=pd.Timestamp(start),

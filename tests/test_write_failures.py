@@ -496,6 +496,20 @@ def _iv_row(day: str, secret: str = "service-role-secret"):
     return _Response([{"as_of_date": day, "note": secret}], count=4)
 
 
+def _phase1_iv_responses(overrides: dict[str, str | None] | None = None) -> list:
+    from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
+
+    overrides = overrides or {}
+    out: list = []
+    for ticker in PHASE1_OPTIONABLE_ETFS:
+        day = overrides.get(ticker, "2026-11-27")
+        if day is None:
+            out.append(_Response([], count=0))
+        else:
+            out.append(_iv_row(day))
+    return out
+
+
 def _freshness():
     return _load_script("check_supabase.py", "check_supabase_under_test")
 
@@ -514,12 +528,14 @@ def test_freshness_fails_when_iv_or_factors_are_stale(capsys):
     mod = _freshness()
     settled = date(2026, 11, 27)
     client = _ReadClient(
-        [
-            _iv_row("2026-11-27"),
-            _iv_row("2026-11-20"),
-            _iv_row("2026-11-19"),
-            _Response([], count=0),
-        ]
+        _phase1_iv_responses(
+            {
+                "SPY": "2026-11-27",
+                "QQQ": "2026-11-20",
+                "IWM": "2026-11-19",
+            }
+        )
+        + [_Response([], count=0)]
     )
     code = mod.run_freshness(
         client,
@@ -538,23 +554,16 @@ def test_freshness_fails_when_iv_or_factors_are_stale(capsys):
     assert "::error::factor_predictions has no row for execution_date 2026-11-30" in out
     assert "service-role-secret" not in out
     assert all(op[1] != "insert" for op in client.ops)
+    from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
+
     assert [op[0] for op in client.ops if op[1] == "execute"] == [
         "option_iv_history",
-        "option_iv_history",
-        "option_iv_history",
-        "factor_predictions",
-    ]
+    ] * len(PHASE1_OPTIONABLE_ETFS) + ["factor_predictions"]
 
 
 def test_freshness_fails_when_a_ticker_has_no_rows(capsys):
     mod = _freshness()
-    client = _ReadClient(
-        [
-            _iv_row("2026-11-27"),
-            _Response([], count=0),
-            _iv_row("2026-11-27"),
-        ]
-    )
+    client = _ReadClient(_phase1_iv_responses({"QQQ": None}))
     code = mod.run_freshness(
         client,
         check_factors=False,
@@ -569,15 +578,30 @@ def test_freshness_fails_when_a_ticker_has_no_rows(capsys):
     assert "service-role-secret" not in out
 
 
+def test_freshness_warns_on_stale_sector_iv_without_failing_job(capsys):
+    mod = _freshness()
+    settled = date(2026, 11, 27)
+    client = _ReadClient(
+        _phase1_iv_responses({"XLK": "2026-11-10"})
+        + [_Response([{"execution_date": "2026-11-30"}], count=12)]
+    )
+    code = mod.run_freshness(
+        client,
+        run_date=date(2026, 11, 30),
+        settled=settled,
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "ticker=XLK" in out
+    assert "::warning::option_iv_history freshness check stale for XLK" in out
+    assert "::error::option_iv_history freshness check failed" not in out
+
+
 def test_freshness_passes_when_dates_are_current(capsys):
     mod = _freshness()
     client = _ReadClient(
-        [
-            _iv_row("2026-11-25"),
-            _iv_row("2026-11-25"),
-            _iv_row("2026-11-25"),
-            _Response([{"execution_date": "2026-11-30"}], count=12),
-        ]
+        _phase1_iv_responses({"SPY": "2026-11-25", "QQQ": "2026-11-25", "IWM": "2026-11-25"})
+        + [_Response([{"execution_date": "2026-11-30"}], count=12)]
     )
     code = mod.run_freshness(
         client,
@@ -595,13 +619,7 @@ def test_freshness_iv_only_does_not_read_factors(monkeypatch, capsys):
     mod = _freshness()
     monkeypatch.setenv("SUPABASE_URL", "https://proj.supabase.co")
     monkeypatch.setenv("SUPABASE_KEY", "service-role-secret")
-    client = _ReadClient(
-        [
-            _iv_row("2026-11-27"),
-            _iv_row("2026-11-27"),
-            _iv_row("2026-11-27"),
-        ]
-    )
+    client = _ReadClient(_phase1_iv_responses())
     monkeypatch.setattr(mod, "_client_from_env", lambda: client)
     monkeypatch.setattr(mod, "current_run_date", lambda: date(2026, 11, 30))
     monkeypatch.setattr(
@@ -614,8 +632,10 @@ def test_freshness_iv_only_does_not_read_factors(monkeypatch, capsys):
     assert "factor_predictions" not in out
     assert "service-role-secret" not in out
     assert "supabase.co" not in out
+    from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
+
     tables = [op[0] for op in client.ops if op[1] == "execute"]
-    assert tables == ["option_iv_history"] * 3
+    assert tables == ["option_iv_history"] * len(PHASE1_OPTIONABLE_ETFS)
 
 
 def test_freshness_read_error_is_redacted(monkeypatch, capsys):

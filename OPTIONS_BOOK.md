@@ -291,4 +291,8 @@ PYTHONPATH=. python3 -m pytest tests/test_black_scholes_iv.py -q
 
 SQL: `supabase_option_iv_history.sql` (table + `option_iv_rank_latest` view).
 
+The `option_iv_rank_latest` view returns **one row per ticker**. It picks the row with the latest `as_of_date` across sources; on a date tie, `databento_cbbo` beats `thetadata_eod`. IVR min/max/`n_obs` use only history rows that share the current row’s `iv_pricing` (null treated as `r0q0`) inside a 400-calendar-day window. Columns: `ticker`, `source`, `as_of_date`, `current_iv`, `iv_min`, `iv_max`, `n_obs`, `iv_pricing`, `iv_rank`. Quinn applies view changes in the Supabase SQL editor (not from CI).
+
+`scripts/check_supabase.py --freshness` lists all 14 Phase 1 tickers; only SPY/QQQ/IWM failures fail the job (sectors warn with `::warning::`).
+
 Constants: `OPTIONS_*` block in `config.py`.

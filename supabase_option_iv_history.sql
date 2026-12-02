@@ -35,37 +35,54 @@ begin
   end if;
 end $$;
 
--- Optional materialized-friendly view: latest IV Rank per ticker (252-session window).
--- App code can also compute this on read from option_iv_history.
+-- Latest IV Rank: one row per ticker (WEB-M1 / ETF-M4).
+-- Quinn: paste the create or replace view block below into the Supabase SQL editor.
+-- Vendor pick: latest as_of_date, then databento_cbbo, then thetadata_eod.
+-- Min/max/count use only rows sharing the current row's iv_pricing (null → r0q0).
 create or replace view public.option_iv_rank_latest as
-with ranked as (
+with base as (
   select
-    ticker,
-    as_of_date,
-    atm_iv,
-    source,
-    row_number() over (partition by ticker, source order by as_of_date desc) as rn
-  from public.option_iv_history
+    h.ticker,
+    h.as_of_date,
+    h.atm_iv,
+    h.source,
+    coalesce(h.iv_pricing, 'r0q0') as iv_pricing,
+    case h.source
+      when 'databento_cbbo' then 0
+      when 'thetadata_eod' then 1
+      else 2
+    end as source_rank
+  from public.option_iv_history h
+),
+ranked as (
+  select
+    *,
+    row_number() over (
+      partition by ticker
+      order by as_of_date desc, source_rank asc
+    ) as rn
+  from base
 ),
 latest as (
   select * from ranked where rn = 1
 ),
 windowed as (
   select
-    h.ticker,
-    h.source,
+    l.ticker,
+    l.source,
     l.as_of_date,
     l.atm_iv as current_iv,
+    l.iv_pricing,
     min(h.atm_iv) as iv_min,
     max(h.atm_iv) as iv_max,
     count(*) as n_obs
   from latest l
-  join public.option_iv_history h
+  join base h
     on h.ticker = l.ticker
-   and h.source = l.source
+   and h.iv_pricing = l.iv_pricing
    and h.as_of_date > (l.as_of_date - interval '400 days')
    and h.as_of_date <= l.as_of_date
-  group by h.ticker, h.source, l.as_of_date, l.atm_iv
+  group by l.ticker, l.source, l.as_of_date, l.atm_iv, l.iv_pricing
 )
 select
   ticker,
@@ -75,6 +92,7 @@ select
   iv_min,
   iv_max,
   n_obs,
+  iv_pricing,
   case
     when iv_max > iv_min then 100.0 * (current_iv - iv_min) / (iv_max - iv_min)
     else null

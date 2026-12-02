@@ -79,6 +79,14 @@ jobs:
     # Soft-skip if secret absent; continue-on-error so a ThetaData failure
     # never blocks the factor model + Supabase export (2026-11-15 regression).
     # Optional: FRED_API_KEY — DTB3 for that append. Empty secret keeps r=0.
+    - name: Check option_iv_history schema
+      continue-on-error: true
+      env:
+        SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      run: |
+        PYTHONPATH=. python3 scripts/check_supabase.py --schema
+
     - name: Refresh option IV history (ThetaData EOD append)
       continue-on-error: true
       env:

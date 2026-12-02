@@ -71,6 +71,13 @@ jobs:
           print("Supabase secret presence OK (values not shown)")
           PY
 
+      - name: Check option_iv_history schema
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          PYTHONPATH=. python3 scripts/check_supabase.py --schema
+
       - name: Refresh option_iv_history (ThetaData EOD append)
         env:
           THETADATA_API_KEY: ${{ secrets.THETADATA_API_KEY }}

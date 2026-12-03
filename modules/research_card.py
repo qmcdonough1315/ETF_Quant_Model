@@ -29,12 +29,16 @@ def research_assumptions(
     rebalance_step_months: int = 3,
     regime_gate: Optional[str] = None,
     exit_rule: Optional[str] = None,
+    tax_model: Optional[str] = None,
+    tax_scenario: Optional[str] = None,
+    with_tlh: bool = False,
 ) -> dict[str, Any]:
     bps = (
         float(cost_bps_one_way)
         if cost_bps_one_way is not None
         else float(config.RESEARCH_EQUITY_COST_BPS_ONE_WAY)
     )
+    from modules.backtest_tax import tax_assumptions_for_pack
     from modules.options_sleeve_backtest import resolve_regime_gate
     from modules.research_exits import exit_confirmation_assumptions, resolve_exit_rule
 
@@ -43,6 +47,11 @@ def research_assumptions(
     book_mix_mode = str(getattr(config, "RESEARCH_BOOK_MIX_MODE", "fixed_50_50"))
     rule = resolve_exit_rule(exit_rule)
     exit_confirmation = exit_confirmation_assumptions(exit_rule=rule)
+    tax = tax_assumptions_for_pack(
+        tax_model=tax_model,
+        tax_scenario=tax_scenario,
+        with_tlh=with_tlh,
+    )
     return {
         "total_capital_usd": float(config.RESEARCH_TOTAL_CAPITAL_USD),
         "etf_weight": float(config.RESEARCH_ETF_WEIGHT),
@@ -65,6 +74,10 @@ def research_assumptions(
         "rebalance_step_months": int(rebalance_step_months),
         "exit_rule": rule,
         "exit_confirmation": exit_confirmation,
+        "tax_model": tax["tax_model"],
+        "tax_scenario": tax["tax_scenario"],
+        "tax_rates": tax["tax_rates"],
+        "with_tlh": tax["with_tlh"],
         "risk_free_rate": float(config.RESEARCH_RISK_FREE_RATE),
         "weighting": "Target_Weight",
         "headline_peer": str(config.RESEARCH_HEADLINE_PEER),
@@ -76,12 +89,16 @@ def research_assumptions(
             "the window. Hero book mix follows the VIX knot schedule (50% options peak "
             "at VIX 26, ±5% guideline band). Hero exits use orthogonal confirmation "
             "(forecast weakness + trailing vs VOO + drawdown); forecast-only and "
-            "calendar_3m are labeled ablations. Paper ops may still show $25k options "
+            "calendar_3m are labeled ablations. Headline metrics are pre-tax by default "
+            "(tax_model off); optional ETF-leg TLH uses federal-only rates "
+            "(LT 23.8% / ST 40.8%) when --with-tlh is set — not legal or tax advice; "
+            "options stay pre-tax in v1. Paper ops may still show $25k options "
             "sleeve + $25k margin reserve; research collapses reserve into the options "
             "book. No force-sell ETF to raise options weight; target vs realized mix "
             "is reported each rebalance window. Unused capacity earns the risk-free "
             "stub in the combined blend. When a period has no usable IV overlap, the "
-            "combined book assumes 100% ETF sleeve (no invented IV)."
+            "combined book assumes 100% ETF sleeve (no invented IV). "
+            + str(tax["tax_note"])
         ),
     }
 
@@ -322,6 +339,12 @@ def render_report_markdown(card: dict[str, Any]) -> str:
         ),
         f"- Headline peer: `{a.get('headline_peer')}`",
         (
+            f"- Tax model: `{a.get('tax_model', 'off')}` · "
+            f"scenario `{a.get('tax_scenario', 'federal_only')}` · "
+            f"with_tlh={bool(a.get('with_tlh'))} "
+            "(ETF leg only; research assumptions — not legal or tax advice)"
+        ),
+        (
             f"- n_error_windows: {n_error_windows_from_card(card)} "
             "(failed rebalance windows excluded from metrics)"
         ),
@@ -355,10 +378,18 @@ def render_report_markdown(card: dict[str, Any]) -> str:
             f"coverage={_pct(p.get('coverage'))}"
         )
         etf = p.get("etf") or {}
+        after_tax = etf.get("after_tax") if isinstance(etf.get("after_tax"), dict) else {}
+        after_tax_note = ""
+        if after_tax:
+            after_tax_note = (
+                f" · after_tax `{after_tax.get('status')}` "
+                f"({after_tax.get('tax_model')}/{after_tax.get('tax_scenario')})"
+            )
         lines.append(
             f"- ETF sleeve: {_pct(etf.get('total_return'))} · Sharpe {_num(etf.get('sharpe'))} · "
             f"avg turnover {_num(etf.get('avg_turnover'), 3)} · "
             f"n_error_windows={_error_window_count(p)}"
+            f"{after_tax_note}"
         )
         opt = p.get("options") or {}
         lines.append(

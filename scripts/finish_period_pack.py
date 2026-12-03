@@ -92,12 +92,28 @@ def main() -> None:
     parser.add_argument("--iv-csv", default=None)
     parser.add_argument("--skip-options", action="store_true")
     parser.add_argument(
+        "--with-tlh",
+        action="store_true",
+        default=False,
+        help="Enable research tax_model=on (ETF-leg after-tax schema; off by default).",
+    )
+    parser.add_argument(
+        "--tax-scenario",
+        default=None,
+        choices=("federal_only", "federal_plus_state"),
+        help="Tax rate scenario for pack assumptions (default: federal_only).",
+    )
+    parser.add_argument(
         "--periods",
         default=",".join(config.RESEARCH_CARD_PERIODS),
     )
     args = parser.parse_args()
 
-    assumptions = research_assumptions(cost_bps_one_way=args.cost_bps)
+    assumptions = research_assumptions(
+        cost_bps_one_way=args.cost_bps,
+        with_tlh=bool(args.with_tlh),
+        tax_scenario=args.tax_scenario,
+    )
     artifact_dir = Path(args.artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     etf_out = artifact_dir / "etf"

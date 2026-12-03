@@ -391,6 +391,16 @@ RESEARCH_EXIT_FORECAST_ONLY_THRESHOLD = -0.01  # ≤ −1% expected 3M
 RESEARCH_EXIT_MAX_HOLD_MONTHS = 12
 RESEARCH_EXIT_CALENDAR_STEP_MONTHS = 3
 
+# Research TLH / after-tax (ETF leg only — not in locked_knobs.json).
+# Assumption constants for research packs; not legal or tax advice.
+# Hero default: tax_model off (pre-tax card); federal-only rates when enabled.
+# Pack flag --with-tlh turns tax_model on; HOLD_OUT remains reporting-only.
+RESEARCH_TAX_MODEL = "off"  # on | off
+RESEARCH_TAX_SCENARIO = "federal_only"  # federal_only | federal_plus_state
+RESEARCH_TAX_LT_FEDERAL = 0.238  # 23.8% LT effective federal
+RESEARCH_TAX_ST_FEDERAL = 0.408  # 40.8% ST effective federal
+RESEARCH_TAX_STATE_RATE = 0.0575  # e.g. VA — optional scenario only, not hero default
+
 # Paper DCA + tax-aware ledger
 # Ladder $50k over the ~3-month (13-week) min-hold so one vintage matures each week.
 # (Paper capital still matches research ETF leg; options ops split is below.)

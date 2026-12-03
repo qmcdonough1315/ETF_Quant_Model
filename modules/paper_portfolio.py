@@ -18,6 +18,14 @@ import pandas as pd
 import yfinance as yf
 
 import config
+from modules.backtest_tax import (
+    SUBSTANTIALLY_IDENTICAL,
+    decide_lot_exit,
+    identical_set as _identical_set_pure,
+    is_wash_restricted as _is_wash_restricted_pure,
+    sort_lots_least_gain_first as _sort_lots_least_gain_first_pure,
+    unrealized_pnl as _unrealized_pnl_pure,
+)
 
 WEEKLY_CONTRIBUTION = float(getattr(config, "WEEKLY_CONTRIBUTION_USD", 50_000.0 / 13.0))
 ETF_TARGET_CAPITAL = float(getattr(config, "ETF_TARGET_CAPITAL_USD", 50_000.0))
@@ -26,30 +34,6 @@ MIN_HOLD_DAYS = int(getattr(config, "MIN_HOLD_DAYS", 91))
 LONG_TERM_DAYS = int(getattr(config, "LONG_TERM_DAYS", 365))
 WASH_SALE_DAYS = int(getattr(config, "WASH_SALE_DAYS", 30))
 WEIGHT_EPS = 1e-4
-
-SUBSTANTIALLY_IDENTICAL = {
-    "SPY": ["IVV", "VOO", "SPLG", "VV"],
-    "IVV": ["SPY", "VOO", "SPLG", "VV"],
-    "VOO": ["SPY", "IVV", "SPLG", "VV"],
-    "QQQ": ["QQQM", "ONEQ"],
-    "QQQM": ["QQQ", "ONEQ"],
-    "IWM": ["VTWO", "SCHA"],
-    "VTWO": ["IWM", "SCHA"],
-    "IJH": ["MDY", "IVOO"],
-    "MDY": ["IJH", "IVOO"],
-    "EFA": ["IEFA", "VEA", "IDEV"],
-    "IEFA": ["EFA", "VEA", "IDEV"],
-    "VEA": ["EFA", "IEFA", "IDEV"],
-    "EEM": ["IEMG", "VWO"],
-    "IEMG": ["EEM", "VWO"],
-    "VWO": ["EEM", "IEMG"],
-    "AGG": ["BND", "FBND"],
-    "BND": ["AGG", "FBND"],
-    "GLD": ["IAUM", "IAU", "GLDM"],
-    "IAUM": ["GLD", "IAU", "GLDM"],
-    "HYG": ["JNK", "SJNK"],
-    "LQD": ["VCIT", "USIG"],
-}
 
 
 @dataclass
@@ -88,8 +72,7 @@ def _next_business_day(ts: pd.Timestamp) -> pd.Timestamp:
 
 
 def _identical_set(ticker: str) -> set[str]:
-    t = ticker.upper()
-    return {t, *[x.upper() for x in SUBSTANTIALLY_IDENTICAL.get(t, [])]}
+    return _identical_set_pure(ticker, SUBSTANTIALLY_IDENTICAL)
 
 
 def _fetch_daily_opens(tickers: List[str], start: str, end: str) -> pd.DataFrame:
@@ -232,17 +215,17 @@ def _choose_substitute(
 
 
 def _is_wash_restricted(ledger: Ledger, ticker: str, as_of: pd.Timestamp) -> bool:
-    for banned in _identical_set(ticker):
-        sold_on = ledger.wash.get(banned)
-        if sold_on is None:
-            continue
-        if (pd.Timestamp(as_of).normalize() - pd.Timestamp(sold_on).normalize()).days < WASH_SALE_DAYS:
-            return True
-    return False
+    return _is_wash_restricted_pure(
+        ledger.wash,
+        ticker,
+        as_of,
+        wash_sale_days=WASH_SALE_DAYS,
+        identical_map=SUBSTANTIALLY_IDENTICAL,
+    )
 
 
 def _unrealized_pnl(lot: Lot, price: float) -> float:
-    return lot.shares * price - lot.shares * lot.cost_per_share
+    return _unrealized_pnl_pure(lot.shares, lot.cost_per_share, price)
 
 
 def _sort_lots_least_gain_first(lots: List[Lot], price_by_ticker: Dict[str, float]) -> List[Lot]:
@@ -250,17 +233,20 @@ def _sort_lots_least_gain_first(lots: List[Lot], price_by_ticker: Dict[str, floa
     Tax-aware sell order: least unrealized $ gain first (HIFO at a common mark).
     Prefer selling high-basis lots so low-basis winners can season into LTCG.
     """
-
-    def key(lot: Lot) -> Tuple[float, float, str, str]:
-        px = price_by_ticker.get(lot.ticker)
-        if px is None or not np.isfinite(px):
-            # Unpriced lots sort last.
-            return (float("inf"), 0.0, lot.opened_on.strftime("%Y-%m-%d"), lot.id)
-        pnl = _unrealized_pnl(lot, px)
-        # Higher cost basis first on ties → more negative / smaller gain.
-        return (pnl, -lot.cost_per_share, lot.opened_on.strftime("%Y-%m-%d"), lot.id)
-
-    return sorted(lots, key=key)
+    as_dicts = [
+        {
+            "id": lot.id,
+            "ticker": lot.ticker,
+            "shares": lot.shares,
+            "cost_per_share": lot.cost_per_share,
+            "opened_on": lot.opened_on,
+            "_lot": lot,
+        }
+        for lot in lots
+    ]
+    priced = {str(k).upper(): float(v) for k, v in price_by_ticker.items()}
+    ordered = _sort_lots_least_gain_first_pure(as_dicts, priced)
+    return [row["_lot"] for row in ordered]
 
 
 def _record_sale(ledger: Ledger, lot: Lot, dt: pd.Timestamp, price: float, reason: str) -> float:
@@ -405,12 +391,19 @@ def _evaluate_exits(
         age = (as_of.normalize() - lot.opened_on.normalize()).days
         pnl = _unrealized_pnl(lot, px)
         still = weights.get(lot.ticker, 0.0) > WEIGHT_EPS
-
-        if pnl < 0:
-            if not still:
-                _record_sale(ledger, lot, as_of, px, "tlh_exit_no_allocation")
-                continue
-            proceeds = _record_sale(ledger, lot, as_of, px, "tlh_rotate")
+        action = decide_lot_exit(
+            hold_days=age,
+            unrealized_pnl_usd=pnl,
+            still_allocated=still,
+            cum_realized_gains=ledger.cum_realized_gains,
+            cum_realized_losses=ledger.cum_realized_losses,
+            min_hold_days=MIN_HOLD_DAYS,
+            long_term_days=LONG_TERM_DAYS,
+        )
+        if action is None:
+            continue
+        if action == "tlh_rotate":
+            proceeds = _record_sale(ledger, lot, as_of, px, action)
             sub = _choose_substitute(lot.ticker, as_of, ledger, opens, weights, betas)
             if sub:
                 sub_px = _price_on_or_before(opens, sub, as_of)
@@ -429,15 +422,7 @@ def _evaluate_exits(
                     continue
             ledger.cash_factor += proceeds
             continue
-
-        if age < LONG_TERM_DAYS:
-            offset = max(0.0, ledger.cum_realized_losses - ledger.cum_realized_gains)
-            if (not still) and pnl > 0 and offset >= pnl:
-                _record_sale(ledger, lot, as_of, px, "gain_offset_by_harvested_losses")
-            continue
-
-        if not still:
-            _record_sale(ledger, lot, as_of, px, "ltcg_exit_no_allocation")
+        _record_sale(ledger, lot, as_of, px, action)
 
     # Full-lot exits above are for "no longer allocated" and for TLH rotates.
     # A name that stays in the book is only reduced to its target notional.

@@ -215,7 +215,7 @@ Revised FRED series (`CPIAUCSL`, `M2SL`, `INDPRO`) are not taken from today's vi
 
 A `tune=False` run freezes the research knobs. It loads `data/research_card/locked_knobs.json` (a snapshot of `config.py` as of the commit that added the file, not a reconstruction of the knobs from before 2024-07-31), writes that snapshot to `summary.json` as `frozen_knobs`, and refuses in-run hyperparameter updates. If `config.py` differs from the lockfile, the run exits. `--allow-unlocked-knobs` runs with the live knobs anyway and records the drift; fitting stays off.
 
-**Research card ($100k allocator view):** 50/50 ETF model / options book (ops reserve included in the options book). Period pack writes `period_matrix.json` for the quirkmacro.com **Research** tab.
+**Research card ($100k allocator view):** 50/50 ETF model / options book (ops reserve included in the options book). Period pack writes `period_matrix.json` for the quirkmacro.com **Research** tab. Headline metrics are **pre-tax** by default (`tax_model: off`). Optional ETF-leg TLH scaffolding lives in `modules/backtest_tax.py` with pack `--with-tlh` (off by default; federal-only LT 23.8% / ST 40.8% — research assumptions, not legal or tax advice).
 
 **Benchmarks compound in parallel on the same holding windows:**
 
@@ -269,6 +269,7 @@ Prefer comparing **risk-adjusted** outcomes (Sharpe, drawdown behavior) and **im
 | `modules/fund_scorer.py` | \(\beta^\top f +\) shrunk \(\alpha\) |
 | `modules/portfolio_optimizer.py` | Screens + long-only max-Sharpe |
 | `modules/paper_portfolio.py` | DCA / HIFO / TLH ledger |
+| `modules/backtest_tax.py` | Research TLH pure helpers + federal-only rate assumptions |
 | `modules/etf_orders.py` | Alpaca equity buy proposals |
 | `modules/supabase_exporter.py` | Persist predictions / weights |
 | `backtest_engine.py` / `run_walkforward_backtest.py` | Historical walk-forward |

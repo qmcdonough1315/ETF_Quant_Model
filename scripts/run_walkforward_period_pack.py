@@ -321,6 +321,15 @@ def _period_row_from_etf(
     )
 
     etf_summary = dict(results_df.attrs["strategy_summary"])
+    from modules.backtest_tax import after_tax_block
+
+    # Nullable ETF-leg after_tax schema (v1). Pack default tax_model=off → pre-tax.
+    # Full lot-level TLH sim is not run here; --with-tlh only flips the scaffold on.
+    etf_summary["after_tax"] = after_tax_block(
+        tax_model=str(assumptions.get("tax_model")),
+        tax_scenario=str(assumptions.get("tax_scenario")),
+        with_tlh=bool(assumptions.get("with_tlh")),
+    )
     benches = dict(results_df.attrs["benchmark_summaries"])
 
     return {
@@ -354,6 +363,8 @@ def run_period_pack(
     skip_options: bool,
     regime_gate: Optional[str] = None,
     exit_rule: Optional[str] = None,
+    with_tlh: bool = False,
+    tax_scenario: Optional[str] = None,
 ) -> dict[str, Any]:
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -361,6 +372,8 @@ def run_period_pack(
         cost_bps_one_way=cost_bps,
         regime_gate=regime_gate,
         exit_rule=exit_rule,
+        with_tlh=with_tlh,
+        tax_scenario=tax_scenario,
     )
     period_rows: list[dict[str, Any]] = []
     vix_monthly = load_research_vix_monthly() if book_mix_enabled() else None
@@ -491,6 +504,26 @@ def main() -> None:
             "Hero confirmation vs forecast-only ablation vs legacy calendar_3m."
         ),
     )
+    parser.add_argument(
+        "--with-tlh",
+        action="store_true",
+        default=False,
+        help=(
+            "Enable research tax_model=on for ETF-leg after-tax schema "
+            "(federal-only rates by default). Off by default; HOLD_OUT stays pre-tax reporting. "
+            "Does not regenerate headline after-tax numbers until the lot sim lands."
+        ),
+    )
+    parser.add_argument(
+        "--tax-scenario",
+        default=None,
+        choices=("federal_only", "federal_plus_state"),
+        help=(
+            "Tax rate scenario for assumptions.tax_rates "
+            "(default: config.RESEARCH_TAX_SCENARIO = federal_only). "
+            "federal_plus_state is an optional sensitivity label, not the hero default."
+        ),
+    )
     args = parser.parse_args()
     periods = [p.strip().upper() for p in args.periods.split(",") if p.strip()]
     run_period_pack(
@@ -503,6 +536,8 @@ def main() -> None:
         skip_options=bool(args.skip_options),
         regime_gate=args.regime_gate,
         exit_rule=args.exit_rule,
+        with_tlh=bool(args.with_tlh),
+        tax_scenario=args.tax_scenario,
     )
 
 

@@ -5,6 +5,10 @@ Simulate — and for weekly **buys**, execute on Alpaca paper — a weekly paper
 
 Model overview: [`README.md`](README.md). Options sleeve narrative: [`OPTIONS_BOOK.md`](OPTIONS_BOOK.md).
 
+### Research after-tax path (separate from live paper)
+
+Walk-forward Research card metrics stay **pre-tax by default** (`tax_model: off`). Shared TLH decision helpers live in `modules/backtest_tax.py` (no Alpaca) so a future ETF-leg after-tax pack can reuse the same HIFO / wash / harvest rules. Pack flag `--with-tlh` is **off by default**; when enabled it labels federal-only research rates (**LT 23.8%**, **ST 40.8%**) under `assumptions.tax_rates`. State (e.g. VA 5.75%) is an optional `tax_scenario: federal_plus_state` only — not the hero default. Options remain pre-tax in v1. **These are research assumptions only — not legal or tax advice.**
+
 The broader paper book is **$100k**:
 - **$50k** ETF factor sleeve (13-week DCA ladder)
 - **$25k** short-options / vol sleeve (defined-risk; see `modules/options_sleeve.py` / `OPTIONS_BOOK.md`)

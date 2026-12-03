@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.options_backtest_pricing import estimate_backtest_entry_credit
 from modules.options_orders import (
     OptionContractQuote,
     OrderLegSpec,
@@ -70,3 +71,18 @@ def test_estimate_package_credit_tighter_than_mid():
     assert abs(mid_credit - 1.2) < 1e-9  # 2.1 - 0.9
     assert abs(cons_credit - 1.0) < 1e-9  # 2.0 - 1.0
     assert cons_credit < mid_credit
+
+
+def test_backtest_entry_respects_conservative_ordering():
+    est = estimate_backtest_entry_credit(
+        "bull_put_spread",
+        spot=100.0,
+        iv=0.22,
+        width=5.0,
+        short_delta=0.25,
+        dte=37,
+        iv_row={"call_mid": 3.0, "put_mid": 2.5, "call_strike": 100.0, "put_strike": 100.0},
+        fill_fraction=1.0,
+    )
+    assert est is not None
+    assert est.credit <= est.mid_credit + 1e-9

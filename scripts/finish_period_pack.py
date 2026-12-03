@@ -62,6 +62,9 @@ def _hydrate_results_from_artifacts(period_dir: Path) -> Optional[pd.DataFrame]:
     df.attrs["periods_per_year"] = periods_per_year_from_step(step_m)
     df.attrs["initial_capital"] = float(config.RESEARCH_ETF_CAPITAL_USD)
     df.attrs["risk_free_rate"] = float(config.RESEARCH_RISK_FREE_RATE)
+    etf_summary = summary.get("etf") or {}
+    if isinstance(etf_summary, dict) and etf_summary.get("risk_free_source"):
+        df.attrs["risk_free_source"] = etf_summary["risk_free_source"]
     df.attrs["cost_bps_one_way"] = summary.get("cost_bps_one_way")
     df.attrs["start_date"] = summary.get("start")
     df.attrs["end_date"] = summary.get("end")

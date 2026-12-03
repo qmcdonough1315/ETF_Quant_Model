@@ -122,6 +122,7 @@ def _period_row_from_etf(
     horizon = results_df.attrs["horizon_label"]
     ppy = float(results_df.attrs["periods_per_year"])
     rf = float(results_df.attrs["risk_free_rate"])
+    rf_source = str(results_df.attrs.get("risk_free_source", "flat_fallback"))
     opt_cap = float(assumptions["options_book_usd"])
     etf_w = float(assumptions["etf_weight"])
     opt_w = float(assumptions["options_weight"])
@@ -131,6 +132,13 @@ def _period_row_from_etf(
     scored = exclude_error_windows(results_df)
     ret_col = f"Strategy_Return_{horizon}"
     etf_rets = scored[ret_col] if ret_col in scored.columns else pd.Series(dtype=float)
+    period_rf: Optional[pd.Series] = None
+    if "Period_RF" in scored.columns and len(scored) == len(etf_rets):
+        period_rf = pd.Series(
+            pd.to_numeric(scored["Period_RF"], errors="coerce").to_numpy(),
+            index=etf_rets.index,
+            dtype=float,
+        )
     reb = scored["Rebalance_Date"].tolist() if "Rebalance_Date" in scored.columns else []
     if {"Holding_Start", "Holding_End"} <= set(scored.columns):
         windows = list(zip(scored["Holding_Start"], scored["Holding_End"]))
@@ -166,6 +174,8 @@ def _period_row_from_etf(
             initial_capital=opt_cap,
             risk_free_rate=rf,
             periods_per_year=ppy,
+            period_rf=period_rf,
+            risk_free_source=rf_source if period_rf is not None else None,
             extra=opt_extra,
         )
         comb_etf_w, comb_opt_w = etf_w, opt_w
@@ -185,6 +195,8 @@ def _period_row_from_etf(
             initial_capital=opt_cap,
             risk_free_rate=rf,
             periods_per_year=ppy,
+            period_rf=period_rf,
+            risk_free_source=rf_source if period_rf is not None else None,
             extra={
                 "status": display_status,
                 "n_trades": n_trades,
@@ -214,6 +226,8 @@ def _period_row_from_etf(
         risk_free_rate=rf,
         periods_per_year=ppy,
         benchmark_returns=peer_rets,
+        period_rf=period_rf,
+        risk_free_source=rf_source if period_rf is not None else None,
         extra={
             "status": comb_status,
             "etf_weight": comb_etf_w,

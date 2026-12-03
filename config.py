@@ -373,6 +373,24 @@ RESEARCH_HEADLINE_PEER = "VOO_JEPI_50_50"
 RESEARCH_BOOK_MIX_MODE = "vix_schedule"  # "fixed_50_50" = legacy 50/50 blend
 RESEARCH_VIX_MIX_GUIDELINE_BAND_PP = 5.0
 
+# Signal exits (research-only — not in locked_knobs.json). See modules/research_exits.py.
+# Hero: orthogonal confirmation blend. Aggressive ablation: forecast-only N=3 ≤ −1%.
+# calendar_3m remains legacy ablation until a pack run explicitly requests it.
+RESEARCH_EXIT_RULE = "signal_with_confirmation"  # calendar_3m | signal_with_confirmation | signal_forecast_only
+RESEARCH_EXIT_CONFIRMATION_WEIGHTS = {
+    "forecast_weakness": 0.40,
+    "trailing_vs_voo": 0.35,
+    "drawdown_gate": 0.25,
+}
+# COVID/BEAR_22 prior: forecast alone (≤0.40) cannot fire; not fit on HOLD_OUT.
+RESEARCH_EXIT_CONFIRMATION_CUTOFF = 0.55
+RESEARCH_EXIT_DRAWDOWN_THRESHOLD = -0.08  # −8% from ~3M / 63d month-end peak proxy
+RESEARCH_EXIT_TRAILING_MONTHS = 3
+RESEARCH_EXIT_FORECAST_ONLY_N = 3  # aggressive ablation default (N=2 = sensitivity only)
+RESEARCH_EXIT_FORECAST_ONLY_THRESHOLD = -0.01  # ≤ −1% expected 3M
+RESEARCH_EXIT_MAX_HOLD_MONTHS = 12
+RESEARCH_EXIT_CALENDAR_STEP_MONTHS = 3
+
 # Paper DCA + tax-aware ledger
 # Ladder $50k over the ~3-month (13-week) min-hold so one vintage matures each week.
 # (Paper capital still matches research ETF leg; options ops split is below.)

@@ -260,6 +260,7 @@ def _run_offline(monkeypatch, tmp_path, *, period_id: str, tune=None, score=None
         fail_on_error=False,
         artifact_dir=tmp_path,
         tune=tune,
+        exit_rule="calendar_3m",
         **kwargs,
     )
 

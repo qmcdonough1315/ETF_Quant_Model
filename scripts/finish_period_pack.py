@@ -121,6 +121,7 @@ def main() -> None:
                 cost_bps_one_way=args.cost_bps,
                 period_id=pid,
                 artifact_dir=etf_out,
+                exit_rule=str(assumptions.get("exit_rule")),
             )
             if results.empty:
                 period_rows.append(

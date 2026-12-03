@@ -28,6 +28,7 @@ def research_assumptions(
     cost_bps_one_way: Optional[float] = None,
     rebalance_step_months: int = 3,
     regime_gate: Optional[str] = None,
+    exit_rule: Optional[str] = None,
 ) -> dict[str, Any]:
     bps = (
         float(cost_bps_one_way)
@@ -35,10 +36,13 @@ def research_assumptions(
         else float(config.RESEARCH_EQUITY_COST_BPS_ONE_WAY)
     )
     from modules.options_sleeve_backtest import resolve_regime_gate
+    from modules.research_exits import exit_confirmation_assumptions, resolve_exit_rule
 
     gate_arg = regime_gate or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict")
     gate_label, enforce_ivr, ivr_floor = resolve_regime_gate(gate_arg)  # type: ignore[arg-type]
     book_mix_mode = str(getattr(config, "RESEARCH_BOOK_MIX_MODE", "fixed_50_50"))
+    rule = resolve_exit_rule(exit_rule)
+    exit_confirmation = exit_confirmation_assumptions(exit_rule=rule)
     return {
         "total_capital_usd": float(config.RESEARCH_TOTAL_CAPITAL_USD),
         "etf_weight": float(config.RESEARCH_ETF_WEIGHT),
@@ -59,6 +63,8 @@ def research_assumptions(
         "options_book_includes_cash_reserve": True,
         "etf_cost_bps_one_way": bps,
         "rebalance_step_months": int(rebalance_step_months),
+        "exit_rule": rule,
+        "exit_confirmation": exit_confirmation,
         "risk_free_rate": float(config.RESEARCH_RISK_FREE_RATE),
         "weighting": "Target_Weight",
         "headline_peer": str(config.RESEARCH_HEADLINE_PEER),
@@ -68,7 +74,9 @@ def research_assumptions(
         "note": (
             "Allocator view is $100k ETF model + options book when IV history covers "
             "the window. Hero book mix follows the VIX knot schedule (50% options peak "
-            "at VIX 26, ±5% guideline band). Paper ops may still show $25k options "
+            "at VIX 26, ±5% guideline band). Hero exits use orthogonal confirmation "
+            "(forecast weakness + trailing vs VOO + drawdown); forecast-only and "
+            "calendar_3m are labeled ablations. Paper ops may still show $25k options "
             "sleeve + $25k margin reserve; research collapses reserve into the options "
             "book. No force-sell ETF to raise options weight; target vs realized mix "
             "is reported each rebalance window. Unused capacity earns the risk-free "

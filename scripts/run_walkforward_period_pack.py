@@ -353,12 +353,14 @@ def run_period_pack(
     from_supabase: bool,
     skip_options: bool,
     regime_gate: Optional[str] = None,
+    exit_rule: Optional[str] = None,
 ) -> dict[str, Any]:
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     assumptions = research_assumptions(
         cost_bps_one_way=cost_bps,
         regime_gate=regime_gate,
+        exit_rule=exit_rule,
     )
     period_rows: list[dict[str, Any]] = []
     vix_monthly = load_research_vix_monthly() if book_mix_enabled() else None
@@ -395,6 +397,7 @@ def run_period_pack(
             period_id=pid,
             universe=universe,
             artifact_dir=artifact_dir / "etf",
+            exit_rule=str(assumptions.get("exit_rule") or exit_rule),
         )
         if results.empty:
             period_rows.append(
@@ -479,6 +482,15 @@ def main() -> None:
         choices=("off", "production", "strict"),
         help="IVR entry gate for options sleeve (default: config OPTIONS_BACKTEST_REGIME_GATE)",
     )
+    parser.add_argument(
+        "--exit-rule",
+        default=None,
+        choices=("calendar_3m", "signal_with_confirmation", "signal_forecast_only"),
+        help=(
+            "ETF holding exit rule (default: config.RESEARCH_EXIT_RULE). "
+            "Hero confirmation vs forecast-only ablation vs legacy calendar_3m."
+        ),
+    )
     args = parser.parse_args()
     periods = [p.strip().upper() for p in args.periods.split(",") if p.strip()]
     run_period_pack(
@@ -490,6 +502,7 @@ def main() -> None:
         from_supabase=bool(args.from_supabase),
         skip_options=bool(args.skip_options),
         regime_gate=args.regime_gate,
+        exit_rule=args.exit_rule,
     )
 
 

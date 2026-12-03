@@ -210,6 +210,7 @@ def _run_walkforward(monkeypatch, *, period_id: str, fail_on_error=_MISSING):
         cost_bps_one_way=0.0,
         period_id=period_id,
         universe=["AAA"],
+        exit_rule="calendar_3m",
     )
     if fail_on_error is not _MISSING:
         kwargs["fail_on_error"] = fail_on_error

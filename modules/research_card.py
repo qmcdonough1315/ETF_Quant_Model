@@ -14,7 +14,10 @@ import pandas as pd
 import config
 from modules.backtest_returns import portfolio_period_return
 from modules.point_in_time import survivorship_complete
-from modules.walkforward_metrics import summarize_period_returns
+from modules.walkforward_metrics import (
+    calculate_sharpe_ratio_from_period_rf,
+    summarize_period_returns,
+)
 
 
 SCHEMA_VERSION = 1
@@ -84,6 +87,8 @@ def metrics_payload(
     risk_free_rate: float,
     periods_per_year: float,
     benchmark_returns: Optional[pd.Series] = None,
+    period_rf: Optional[pd.Series] = None,
+    risk_free_source: Optional[str] = None,
     extra: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     base = summarize_period_returns(
@@ -93,6 +98,14 @@ def metrics_payload(
         periods_per_year=periods_per_year,
         benchmark_returns=benchmark_returns,
     )
+    if period_rf is not None and len(period_rf):
+        base["sharpe"] = calculate_sharpe_ratio_from_period_rf(
+            period_returns,
+            period_rf,
+            periods_per_year,
+        )
+    if risk_free_source is not None:
+        base["risk_free_source"] = risk_free_source
     if extra:
         base.update(extra)
     return base

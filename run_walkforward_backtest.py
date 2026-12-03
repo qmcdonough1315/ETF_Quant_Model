@@ -694,6 +694,9 @@ def _execute_walkforward(
     results_df.attrs["initial_capital"] = initial_capital
     results_df.attrs["risk_free_rate"] = risk_free_rate
     results_df.attrs["risk_free_source"] = rf_source
+    results_df.attrs["period_rf"] = (
+        metric_df["Period_RF"] if len(metric_df) and "Period_RF" in metric_df.columns else None
+    )
     results_df.attrs["cost_bps_one_way"] = cost_bps_one_way
     results_df.attrs["start_date"] = start_date
     results_df.attrs["end_date"] = end_date

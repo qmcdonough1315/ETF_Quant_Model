@@ -153,11 +153,17 @@ def main() -> None:
             )
 
         if args.skip_options:
-            opt_status, trades, opt_meta = "skipped", None, {"reason": "skip_options"}
+            opt_status, trades, opt_meta, opt_prices, opt_iv = (
+                "skipped",
+                None,
+                {"reason": "skip_options"},
+                None,
+                None,
+            )
         else:
             start = results.attrs.get("start_date")
             end = results.attrs.get("end_date")
-            opt_status, trades, opt_meta = _try_options_trades(
+            opt_status, trades, opt_meta, opt_prices, opt_iv = _try_options_trades(
                 str(start),
                 str(end) if end else None,
                 iv_csv=args.iv_csv,
@@ -173,6 +179,8 @@ def main() -> None:
             options_trades=trades,
             options_meta=opt_meta,
             assumptions=assumptions,
+            options_prices=opt_prices,
+            options_iv=opt_iv,
         )
         period_rows.append(row)
         write_json(etf_out / period_id / "period_row.json", row)

@@ -4,10 +4,13 @@ Shared walk-forward / research-card performance metrics.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
 import pandas as pd
+
+import config
 
 
 def periods_per_year_from_step(rebalance_step_months: int) -> float:
@@ -170,6 +173,86 @@ def annualized_volatility(returns_series: pd.Series, periods_per_year: float = 4
     if returns_series is None or len(returns_series) == 0:
         return 0.0
     return float(returns_series.std() * np.sqrt(periods_per_year))
+
+
+def load_ken_french_rf_monthly() -> Optional[pd.Series]:
+    """Load Ken French monthly RF from the local factors cache (decimal rate)."""
+    path = Path(getattr(config, "DATA_DIR", "data")) / "fama_french_factors.csv"
+    if not path.is_file():
+        alt = Path("data") / "fama_french_factors.csv"
+        path = alt if alt.is_file() else path
+    if not path.is_file():
+        return None
+    raw = pd.read_csv(path)
+    if "RF" not in raw.columns or "Date" not in raw.columns:
+        return None
+    idx = pd.to_datetime(raw["Date"], format="%Y-%m").dt.to_period("M")
+    values = pd.to_numeric(raw["RF"], errors="coerce")
+    return pd.Series(values.to_numpy(), index=idx, dtype=float).dropna()
+
+
+def ken_french_daily_rf_series(
+    rf_monthly: pd.Series,
+    trading_days: pd.DatetimeIndex,
+    *,
+    fallback_annual: float,
+) -> tuple[pd.Series, str]:
+    """
+    Forward-fill monthly Ken French RF to each trading day.
+
+    Within a calendar month, the monthly rate is split evenly in log space:
+    ``daily_rf = (1 + rf_month) ** (1 / n_trading_days_in_month) - 1``.
+    """
+    flat_daily = (1.0 + float(fallback_annual)) ** (1.0 / 252.0) - 1.0
+    monthly = _monthly_rf_series(rf_monthly)
+    if monthly.empty or trading_days is None or len(trading_days) == 0:
+        return (
+            pd.Series(flat_daily, index=trading_days, dtype=float),
+            "flat_fallback",
+        )
+    days = pd.DatetimeIndex(pd.to_datetime(trading_days)).normalize()
+    month_counts = days.to_series().groupby(days.to_period("M")).size()
+    out: list[float] = []
+    sources: list[str] = []
+    for dt in days:
+        per = dt.to_period("M")
+        n = int(month_counts.get(per, 0))
+        if per in monthly.index and n > 0:
+            rm = float(monthly.loc[per])
+            out.append((1.0 + rm) ** (1.0 / n) - 1.0)
+            sources.append("ken_french")
+        else:
+            out.append(flat_daily)
+            sources.append("flat_fallback")
+    label = (
+        "ken_french"
+        if sources and all(s == "ken_french" for s in sources)
+        else (
+            "mixed"
+            if any(s == "ken_french" for s in sources)
+            else "flat_fallback"
+        )
+    )
+    return pd.Series(out, index=days, dtype=float), label
+
+
+def daily_returns_from_wealth(wealth: pd.Series) -> pd.Series:
+    """Simple returns from a level wealth series."""
+    if wealth is None or len(wealth) < 2:
+        return pd.Series(dtype=float)
+    return wealth.pct_change().dropna().astype(float)
+
+
+def max_drawdown_from_wealth(wealth: pd.Series) -> float:
+    """Peak-to-trough drawdown on a wealth level path (negative or zero)."""
+    if wealth is None or len(wealth) == 0:
+        return 0.0
+    path = pd.to_numeric(wealth, errors="coerce").astype(float).dropna()
+    if path.empty:
+        return 0.0
+    peak = path.cummax()
+    dd = path / peak - 1.0
+    return float(dd.min())
 
 
 def wealth_path(period_returns: Iterable[float], initial_capital: float = 1.0) -> pd.Series:

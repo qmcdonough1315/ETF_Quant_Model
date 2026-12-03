@@ -2,8 +2,16 @@
 Research-card book mix: VIX → ETF/options guideline schedule (hero default).
 
 Peak 50% options at VIX 26; −10 pp per 2-VIX knot toward 10% at VIX ≤18 and ≥32.
-Lagged / start-of-window VIX only. No force-sell of ETF to raise options weight.
-Unused capacity earns risk-free stub return in blended combined series.
+Lagged / start-of-window VIX only.
+
+At each rebalance / exit window:
+  - Options realized tracks the VIX target (step-up and step-down).
+  - Options increases are funded from the ETF sleeve (no mid-window sells).
+  - Options decreases free capacity back into ETFs.
+  - ETF realized = 1 − options realized; cash / RF ≈ 0% (no idle stub).
+
+`RESEARCH_ETF_WEIGHT` sizes the ETF walk-forward capital sleeve only — it is not
+a binding book-mix floor.
 """
 
 from __future__ import annotations
@@ -26,6 +34,9 @@ VIX_OPTIONS_KNOTS: tuple[tuple[float, float], ...] = (
     (30.0, 0.30),
     (32.0, 0.10),
 )
+
+# Treat cash ≤ this as fully invested (float dust only; no explicit buffer).
+_FULLY_INVESTED_CASH_EPS = 1e-9
 
 
 def options_weight_target_from_vix(vix: float) -> float:
@@ -53,23 +64,22 @@ def advance_options_weight_realized(
     no_force_sell: bool = True,
 ) -> float:
     """
-    Update realized options weight with no ETF force-sell to free options capacity.
+    Update realized options weight at a rebalance / exit window.
 
     - First window: realized = target.
-    - Target rises above realized: hold realized (cannot raise without selling ETF).
-    - Target at or below realized: move realized to target (reduce guideline;
-      no forced ETF liquidation to chase the target).
+    - Target rises: realized steps up to target, funded from the ETF sleeve
+      (no mid-window ETF liquidation — this helper only runs at window edges).
+    - Target falls: realized steps down to target; freed capacity → ETFs.
+
+    ``no_force_sell`` is retained for call-site compatibility. Under the ETF-
+    residual policy it does not sticky-hold an overweight options book: both
+    step-up and step-down follow the target at the window boundary.
     """
     t = float(max(0.0, min(1.0, target)))
     if prev_realized is None:
         return t
-    r = float(prev_realized)
-    if not no_force_sell:
-        return t
-    if t > r:
-        return r
-    if t < r:
-        return r
+    # Window-edge policy: always match target. Mid-window path is out of scope.
+    _ = no_force_sell, prev_realized
     return t
 
 
@@ -77,12 +87,17 @@ def mix_weights_for_window(
     target_options: float,
     realized_options: float,
 ) -> dict[str, float]:
-    """Target / realized ETF and cash stub weights (sum to 1)."""
+    """
+    Target / realized ETF and cash weights (sum to 1).
+
+    ETF realized absorbs all unused capacity: ``1 - options_realized``.
+    Cash / RF is ≈ 0% — no explicit cash buffer is required today; residual
+    cash is float dust only (documented for honesty if ever non-zero).
+    """
     o_t = float(max(0.0, min(1.0, target_options)))
     o_r = float(max(0.0, min(1.0, realized_options)))
     e_t = 1.0 - o_t
-    # ETF walk-forward runs on a fixed research sleeve (`RESEARCH_ETF_WEIGHT`).
-    e_r = float(config.RESEARCH_ETF_WEIGHT)
+    e_r = 1.0 - o_r
     cash_r = max(0.0, 1.0 - e_r - o_r)
     return {
         "options_weight_target": o_t,
@@ -177,6 +192,7 @@ def build_window_mix_series(
                     **weights,
                 }
             )
+            realized = o_target
             continue
         o_target = options_weight_target_from_vix(vix)
         realized = advance_options_weight_realized(o_target, realized)
@@ -199,14 +215,14 @@ def blend_period_returns_dynamic(
     *,
     rf_per_period: pd.Series | float,
 ) -> pd.Series:
-    """Weighted sleeve returns + RF stub on unused capacity each period."""
+    """Weighted sleeve returns; RF stub only if cash_weight > 0 (normally ~0)."""
     etf_s = pd.to_numeric(etf, errors="coerce")
     opt_s = pd.to_numeric(opt, errors="coerce")
     idx = etf_s.index
     out = []
     for i, ix in enumerate(idx):
         row = mix_rows[i] if i < len(mix_rows) else mix_rows[-1] if mix_rows else {}
-        ew = float(row.get("etf_weight_realized", config.RESEARCH_ETF_WEIGHT))
+        ew = float(row.get("etf_weight_realized", 1.0 - float(row.get("options_weight_realized", 0.0))))
         ow = float(row.get("options_weight_realized", config.RESEARCH_OPTIONS_WEIGHT))
         cw = float(row.get("cash_weight_realized", 0.0))
         ev = float(etf_s.loc[ix]) if pd.notna(etf_s.loc[ix]) else 0.0
@@ -220,7 +236,7 @@ def blend_period_returns_dynamic(
 
 
 def mix_summary_stats(mix_rows: list[dict[str, Any]]) -> dict[str, float]:
-    """Min / mean / max helpers for combined JSON extras."""
+    """Min / mean / max helpers plus invested-time honesty metrics."""
     if not mix_rows:
         return {}
     keys = (
@@ -244,6 +260,19 @@ def mix_summary_stats(mix_rows: list[dict[str, Any]]) -> dict[str, float]:
     out: dict[str, float] = {}
     for k in keys:
         out.update(_stats(k))
+
+    invested = []
+    fully = 0
+    for r in mix_rows:
+        cash = float(r.get("cash_weight_realized", 0.0) or 0.0)
+        etf = float(r.get("etf_weight_realized", 0.0) or 0.0)
+        opt = float(r.get("options_weight_realized", 0.0) or 0.0)
+        invested.append(etf + opt)
+        if cash <= _FULLY_INVESTED_CASH_EPS:
+            fully += 1
+    if invested:
+        out["avg_pct_invested"] = sum(invested) / len(invested)
+        out["pct_time_fully_invested"] = fully / len(invested)
     return out
 
 

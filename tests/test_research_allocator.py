@@ -1,4 +1,4 @@
-"""VIX book-mix allocator knots and no-force-sell behavior."""
+"""VIX book-mix allocator: ETF residual capacity + options step-up/down."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from modules.research_allocator import (
     advance_options_weight_realized,
     blend_period_returns_dynamic,
     build_window_mix_series,
+    mix_summary_stats,
+    mix_weights_for_window,
     options_weight_target_from_vix,
 )
 
@@ -36,29 +38,66 @@ def test_vix_knot_schedule(vix: float, expected: float) -> None:
     assert options_weight_target_from_vix(vix) == pytest.approx(expected)
 
 
-def test_no_force_sell_lags_increasing_target() -> None:
+def test_options_steps_up_from_etf_at_rebalance() -> None:
     prev = 0.10
     t_high = 0.50
-    assert advance_options_weight_realized(t_high, prev) == pytest.approx(0.10)
+    assert advance_options_weight_realized(t_high, prev) == pytest.approx(0.50)
 
 
-def test_no_force_sell_stays_overweight_when_vix_falls() -> None:
+def test_options_steps_down_when_target_falls() -> None:
     prev = 0.50
     t_low = 0.10
-    assert advance_options_weight_realized(t_low, prev) == pytest.approx(0.50)
+    assert advance_options_weight_realized(t_low, prev) == pytest.approx(0.10)
 
 
-def test_build_window_mix_series_raises_target_vix_flat_realized() -> None:
+def test_low_vix_mix_is_ninety_ten_fully_invested() -> None:
+    w = mix_weights_for_window(0.10, 0.10)
+    assert w["etf_weight_realized"] == pytest.approx(0.90)
+    assert w["options_weight_realized"] == pytest.approx(0.10)
+    assert w["cash_weight_realized"] == pytest.approx(0.0)
+    assert w["etf_weight_realized"] + w["options_weight_realized"] == pytest.approx(1.0)
+
+
+def test_allocation_sums_to_one_no_idle_cash() -> None:
+    for o in (0.10, 0.285, 0.50):
+        w = mix_weights_for_window(o, o)
+        assert w["etf_weight_realized"] + w["options_weight_realized"] + w[
+            "cash_weight_realized"
+        ] == pytest.approx(1.0)
+        assert w["cash_weight_realized"] == pytest.approx(0.0)
+        assert w["etf_weight_realized"] == pytest.approx(1.0 - o)
+
+
+def test_build_window_mix_series_tracks_rising_and_falling_target() -> None:
     vix = pd.Series(
-        {pd.Period("2020-01", freq="M"): 22.0, pd.Period("2020-02", freq="M"): 28.0},
+        {
+            pd.Period("2020-01", freq="M"): 22.0,
+            pd.Period("2020-02", freq="M"): 28.0,
+            pd.Period("2020-03", freq="M"): 18.0,
+        },
     )
-    rows, final = build_window_mix_series(["2020-02", "2020-03"], vix)
+    rows, final = build_window_mix_series(["2020-02", "2020-03", "2020-04"], vix)
     assert rows[0]["options_weight_target"] == pytest.approx(0.30)
     assert rows[1]["options_weight_target"] == pytest.approx(0.40)
+    assert rows[2]["options_weight_target"] == pytest.approx(0.10)
+    # Rebalance windows fund step-up from ETF and step-down back to ETF.
     assert rows[0]["options_weight_realized"] == pytest.approx(0.30)
-    # VIX 28 → target 0.40 but cannot rise from 0.30 without selling ETF
-    assert rows[1]["options_weight_realized"] == pytest.approx(0.30)
-    assert final == pytest.approx(0.30)
+    assert rows[1]["options_weight_realized"] == pytest.approx(0.40)
+    assert rows[2]["options_weight_realized"] == pytest.approx(0.10)
+    assert rows[2]["etf_weight_realized"] == pytest.approx(0.90)
+    assert rows[2]["cash_weight_realized"] == pytest.approx(0.0)
+    assert final == pytest.approx(0.10)
+
+
+def test_mix_summary_fully_invested_metric() -> None:
+    rows = [
+        mix_weights_for_window(0.10, 0.10),
+        mix_weights_for_window(0.20, 0.20),
+    ]
+    stats = mix_summary_stats(rows)
+    assert stats["avg_pct_invested"] == pytest.approx(1.0)
+    assert stats["pct_time_fully_invested"] == pytest.approx(1.0)
+    assert stats["cash_weight_realized_mean"] == pytest.approx(0.0)
 
 
 def test_blend_dynamic_includes_rf_stub_on_cash_weight() -> None:
@@ -134,3 +173,8 @@ def test_period_row_emits_target_realized_arrays() -> None:
     # Holding 2020-02 → lagged month 2020-01 (VIX 26 → 50% options target).
     assert comb["options_weight_target"][0] == pytest.approx(0.50)
     assert comb["options_weight_target"][1] == pytest.approx(0.30)
+    # ETF residual: 50/50 then 70/30, not sticky 50% ETF + cash.
+    assert comb["etf_weight_realized"][0] == pytest.approx(0.50)
+    assert comb["etf_weight_realized"][1] == pytest.approx(0.70)
+    assert comb["cash_weight_realized"][0] == pytest.approx(0.0)
+    assert comb["pct_time_fully_invested"] == pytest.approx(1.0)

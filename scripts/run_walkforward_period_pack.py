@@ -54,6 +54,7 @@ def _try_options_trades(
     from_supabase: bool,
     options_book_usd: float,
     regime_gate: Optional[str] = None,
+    allow_mixed_pricing: bool = False,
 ) -> tuple[str, Optional[pd.DataFrame], dict[str, Any], Optional[pd.DataFrame], Optional[pd.DataFrame]]:
     """Return (status, trades_df|None, meta, prices|None, iv|None for MTM)."""
     try:
@@ -69,7 +70,11 @@ def _try_options_trades(
 
     try:
         iv_paths = [Path(iv_csv)] if iv_csv else None
-        iv = load_iv_history(iv_paths, from_supabase=from_supabase)
+        iv = load_iv_history(
+            iv_paths,
+            from_supabase=from_supabase,
+            allow_mixed_pricing=allow_mixed_pricing,
+        )
     except FileNotFoundError as e:
         return "uncovered", None, {"reason": str(e)}, None, None
     except Exception as e:  # noqa: BLE001
@@ -365,6 +370,7 @@ def run_period_pack(
     exit_rule: Optional[str] = None,
     with_tlh: bool = False,
     tax_scenario: Optional[str] = None,
+    allow_mixed_pricing: bool = False,
 ) -> dict[str, Any]:
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -440,6 +446,7 @@ def run_period_pack(
                 from_supabase=from_supabase,
                 options_book_usd=float(assumptions["options_book_usd"]),
                 regime_gate=regime_gate or assumptions.get("regime_gate"),
+                allow_mixed_pricing=allow_mixed_pricing,
             )
 
         row = _period_row_from_etf(
@@ -484,6 +491,16 @@ def main() -> None:
     parser.add_argument("--smoke", action="store_true", help="Tiny liquid universe")
     parser.add_argument("--iv-csv", default=None)
     parser.add_argument("--from-supabase", action="store_true")
+    parser.add_argument(
+        "--allow-mixed-pricing",
+        action="store_true",
+        help=(
+            "Pass through to load_iv_history: allow a ticker to mix iv_pricing "
+            "labels across dates (same flag as run_options_sleeve_backtest). "
+            "Needed for current Supabase history where Core3 has r0q0 bulk + "
+            "a short dtb3_ttm tip."
+        ),
+    )
     parser.add_argument(
         "--skip-options",
         action="store_true",
@@ -538,6 +555,7 @@ def main() -> None:
         exit_rule=args.exit_rule,
         with_tlh=bool(args.with_tlh),
         tax_scenario=args.tax_scenario,
+        allow_mixed_pricing=bool(args.allow_mixed_pricing),
     )
 
 

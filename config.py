@@ -405,6 +405,10 @@ OPTIONS_MAX_SECTOR_MARGIN_PCT = 0.12  # of options+cash ($50k)
 OPTIONS_FILL_CREDIT_FRACTION = 0.92
 # When bid/ask present, estimate package credit with sell@bid / buy@ask (tighter than mid).
 OPTIONS_CREDIT_CONSERVATIVE_SIDE = True
+# Research backtest: flat fee per contract per leg on open and close (assignment ignored v1).
+OPTIONS_CONTRACT_FEE_USD = 0.65
+# When IV CSV has mids but not bid/ask, synthesize a spread around stored mids for conservatism.
+OPTIONS_RESEARCH_MID_HALF_SPREAD = 0.05
 # Options sleeve research backtest (see run_options_sleeve_backtest.py)
 OPTIONS_BACKTEST_HOLD_DTE = 37  # mid of 30–45 window
 OPTIONS_BACKTEST_OTM_PCT_25D = 0.045

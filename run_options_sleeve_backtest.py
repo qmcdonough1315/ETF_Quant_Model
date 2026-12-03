@@ -41,7 +41,9 @@ LIMITATIONS (read before trusting numbers)
 - No historical option chains: strikes are OTM% proxies; marks are Black–Scholes
   with stored ATM IV (flat smile). Not fantasy fills of live mids, but also not
   exchange prints.
-- Entry credit is softened by OPTIONS_FILL_CREDIT_FRACTION (mid→limit conservatism).
+- Entry/exit package credit: sell@bid / buy@ask when IV rows carry quotes; else
+  BS mid × OPTIONS_FILL_CREDIT_FRACTION. Round-trip fees: OPTIONS_CONTRACT_FEE_USD
+  per contract per leg (open + close; assignment ignored).
 - Per-trade size uses the production per-name margin cap (~2% of book), not the
   full $25k sleeve on every ticker. Concurrent multi-name risk is not netted to a
   hard sleeve ceiling — treat aggregate P&L as an upper-bound research view.

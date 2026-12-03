@@ -25,6 +25,11 @@ import config
 from modules.black_scholes_iv import black_scholes_price
 from modules.iv_rank import iv_rank_from_series
 from modules.options_composite import normalize_phase1_composites
+from modules.options_backtest_pricing import (
+    conservative_debit_to_close,
+    estimate_backtest_entry_credit,
+    options_round_trip_fees_usd,
+)
 from modules.options_orders import preferred_width
 from modules.options_sleeve import (
     PHASE1_OPTIONABLE_ETFS,
@@ -52,6 +57,9 @@ class SleeveTradeResult:
     exit_reason: ExitReason
     max_loss_usd: float
     stale_iv_mark_days: int = 0
+    entry_pricing_mode: str = "mid_fallback"
+    exit_pricing_mode: str = "mid_fallback"
+    fees_usd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -155,13 +163,26 @@ def _dedupe_iv_rows(
     work["_source_rank"] = work["source"].map(
         lambda s: _source_priority_rank(s, source_priority)
     )
-    work = work.sort_values(
-        ["ticker", "as_of_date", "_source_rank", "_file_ord"],
-        ascending=[True, True, True, False],
-        kind="mergesort",
-    )
+    if "iv_pricing" in work.columns:
+        work["_iv_pricing_pref"] = work["iv_pricing"].map(
+            lambda v: 0 if str(v).lower() == "dtb3_ttm" else 1
+        )
+        sort_cols = [
+            "ticker",
+            "as_of_date",
+            "_source_rank",
+            "_iv_pricing_pref",
+            "_file_ord",
+        ]
+        asc = [True, True, True, True, False]
+    else:
+        sort_cols = ["ticker", "as_of_date", "_source_rank", "_file_ord"]
+        asc = [True, True, True, False]
+    work = work.sort_values(sort_cols, ascending=asc, kind="mergesort")
     out = work.drop_duplicates(["ticker", "as_of_date"], keep="first")
-    return out.drop(columns=["_file_ord", "_source_rank"], errors="ignore")
+    return out.drop(
+        columns=["_file_ord", "_source_rank", "_iv_pricing_pref"], errors="ignore"
+    )
 
 
 def _check_mixed_iv_pricing(history: pd.DataFrame, *, allow_mixed: bool) -> None:
@@ -555,22 +576,23 @@ def simulate_credit_trade(
     entry_rate, entry_q = _mark_rate_and_div(entry_iv_hit.row)
 
     width = preferred_width(ticker, entry_spot)
-    mid_credit = approximate_structure_value(
+    credit_est = estimate_backtest_entry_credit(
         structure,
-        entry_spot,
-        entry_iv,
+        spot=entry_spot,
+        iv=entry_iv,
         width=width,
         short_delta=short_delta,
         dte=hold_dte,
+        iv_row=entry_iv_hit.row,
         rate=entry_rate,
         dividend_yield=entry_q,
+        fill_fraction=fill_fraction,
     )
-    if mid_credit is None:
+    if credit_est is None or credit_est.credit <= 0:
         return None
-    # Conservative entry: only keep fill_fraction of model mid credit.
-    credit = mid_credit * fill_fraction
-    if credit <= 0:
-        return None
+    credit = credit_est.credit
+    mid_credit = credit_est.mid_credit
+    entry_pricing_mode = credit_est.entry_pricing_mode
 
     max_loss_per = max(width - credit, 0.01) * 100.0
     if structure == "iron_condor":
@@ -592,8 +614,10 @@ def simulate_credit_trade(
     exit_date = path.index[-1]
     exit_reason: ExitReason = "expiry"
     close_cost = credit  # fallback
+    exit_pricing_mode = entry_pricing_mode
     stale_iv_mark_days = 0
     last_mark = mid_credit
+    last_mark_mode = entry_pricing_mode
 
     for dt, spot in path.items():
         remaining = max((expiry - pd.Timestamp(dt)).days, 0)
@@ -607,16 +631,18 @@ def simulate_credit_trade(
             )
             exit_date = pd.Timestamp(dt)
             exit_reason = "expiry"
+            exit_pricing_mode = "mid_fallback"
             break
         iv_hit = resolve_iv_on_or_before(iv_history, ticker, pd.Timestamp(dt))
         if iv_hit.miss_reason == "stale":
             stale_iv_mark_days += 1
             mark = last_mark
+            mark_mode = last_mark_mode
         elif iv_hit.row is None:
             continue
         else:
             mark_rate, mark_q = _mark_rate_and_div(iv_hit.row)
-            mark = approximate_structure_value(
+            mark_bs = approximate_structure_value(
                 structure,
                 float(spot),
                 float(iv_hit.row["atm_iv"]),
@@ -626,18 +652,38 @@ def simulate_credit_trade(
                 rate=mark_rate,
                 dividend_yield=mark_q,
             )
+            mark_cons, mode = conservative_debit_to_close(
+                structure,
+                spot=float(spot),
+                iv=float(iv_hit.row["atm_iv"]),
+                width=width,
+                short_delta=short_delta,
+                dte=remaining,
+                iv_row=iv_hit.row,
+                rate=mark_rate,
+                dividend_yield=mark_q,
+            )
+            if mark_cons is not None and mark_cons > 0:
+                mark = mark_cons
+                mark_mode = mode
+            else:
+                mark = mark_bs
+                mark_mode = "mid_fallback"
         if mark is None:
             continue
         last_mark = mark
+        last_mark_mode = mark_mode
         if mark <= tp_level:
             close_cost = mark
             exit_date = pd.Timestamp(dt)
             exit_reason = "take_profit"
+            exit_pricing_mode = mark_mode
             break
         if mark >= stop_level:
             close_cost = mark
             exit_date = pd.Timestamp(dt)
             exit_reason = "stop"
+            exit_pricing_mode = mark_mode
             break
     else:
         # Finished path without break — settle last day
@@ -653,14 +699,16 @@ def simulate_credit_trade(
                 entry_spot=entry_spot,
             )
             exit_reason = "expiry"
+            exit_pricing_mode = "mid_fallback"
         else:
             iv_hit = resolve_iv_on_or_before(iv_history, ticker, pd.Timestamp(last_dt))
             if iv_hit.miss_reason == "stale":
                 stale_iv_mark_days += 1
                 mark = last_mark
+                mark_mode = last_mark_mode
             elif iv_hit.row is not None:
                 mark_rate, mark_q = _mark_rate_and_div(iv_hit.row)
-                mark = approximate_structure_value(
+                mark_bs = approximate_structure_value(
                     structure,
                     last_spot,
                     float(iv_hit.row["atm_iv"]),
@@ -670,14 +718,34 @@ def simulate_credit_trade(
                     rate=mark_rate,
                     dividend_yield=mark_q,
                 )
+                mark_cons, mode = conservative_debit_to_close(
+                    structure,
+                    spot=last_spot,
+                    iv=float(iv_hit.row["atm_iv"]),
+                    width=width,
+                    short_delta=short_delta,
+                    dte=max(remaining, 1),
+                    iv_row=iv_hit.row,
+                    rate=mark_rate,
+                    dividend_yield=mark_q,
+                )
+                if mark_cons is not None and mark_cons > 0:
+                    mark = mark_cons
+                    mark_mode = mode
+                else:
+                    mark = mark_bs
+                    mark_mode = "mid_fallback"
             else:
                 mark = last_mark
+                mark_mode = last_mark_mode
             close_cost = mark if mark is not None else credit
             exit_reason = "expiry"
+            exit_pricing_mode = mark_mode
         exit_date = pd.Timestamp(last_dt)
 
+    fees_usd = options_round_trip_fees_usd(structure, qty)
     pnl_per = (credit - float(close_cost)) * 100.0
-    pnl = pnl_per * qty
+    pnl = pnl_per * qty - fees_usd
     return SleeveTradeResult(
         entry_date=entry_date,
         exit_date=pd.Timestamp(exit_date).normalize(),
@@ -692,6 +760,9 @@ def simulate_credit_trade(
         exit_reason=exit_reason,
         max_loss_usd=float(max_loss_per * qty),
         stale_iv_mark_days=stale_iv_mark_days,
+        entry_pricing_mode=entry_pricing_mode,
+        exit_pricing_mode=exit_pricing_mode,
+        fees_usd=float(fees_usd),
     )
 
 
@@ -828,6 +899,10 @@ def run_options_sleeve_backtest(
                     pnl_usd=result.pnl_usd,
                     exit_reason=result.exit_reason,
                     max_loss_usd=result.max_loss_usd,
+                    stale_iv_mark_days=result.stale_iv_mark_days,
+                    entry_pricing_mode=result.entry_pricing_mode,
+                    exit_pricing_mode=result.exit_pricing_mode,
+                    fees_usd=result.fees_usd,
                 )
             )
 
@@ -846,6 +921,9 @@ def run_options_sleeve_backtest(
         "exit_reason",
         "max_loss_usd",
         "stale_iv_mark_days",
+        "entry_pricing_mode",
+        "exit_pricing_mode",
+        "fees_usd",
     ]
     if not trades:
         return SleeveBacktestResult(

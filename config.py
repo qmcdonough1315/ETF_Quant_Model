@@ -310,7 +310,9 @@ assert_tune_periods_precede_hold_out()
 # Research card / walk-forward pack ($100k allocator view)
 # Live paper ops may still segregate options sleeve vs margin reserve; the
 # research card collapses reserve into the options book (collateral for bets).
-# Target end-state for the main strategy is also 50/50 ETF / options book.
+# RESEARCH_ETF_WEIGHT / RESEARCH_OPTIONS_WEIGHT size the sleeve capital books
+# used for PnL scaling — they are NOT a binding realized book-mix floor.
+# Under vix_schedule, realized ETF = 1 − realized options (cash ≈ 0%).
 # ---------------------------------------------------------------------------
 RESEARCH_TOTAL_CAPITAL_USD = 100_000.0
 RESEARCH_ETF_WEIGHT = 0.5

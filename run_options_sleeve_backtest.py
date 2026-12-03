@@ -165,6 +165,7 @@ def build_options_sleeve_summary(
     capital_usd: float,
     phase1_run: SleeveBacktestResult,
     naive_run: SleeveBacktestResult,
+    regime_gate: str,
 ) -> dict[str, Any]:
     return {
         "period_id": period_id,
@@ -180,6 +181,7 @@ def build_options_sleeve_summary(
         "source_priority": list(source_priority),
         "iv_pricing_by_ticker": _iv_pricing_by_ticker(iv),
         "options_knobs": _collect_options_knobs(),
+        "regime_gate": regime_gate,
         "sleeve_capital_usd": capital_usd,
         "git_commit": _git_head(),
         "skips": [
@@ -266,6 +268,12 @@ def main() -> None:
         ),
     )
     parser.add_argument("--capital", type=float, default=None)
+    parser.add_argument(
+        "--regime-gate",
+        default=None,
+        choices=("off", "production", "strict"),
+        help="IVR entry gate: off (ablation), production (OPTIONS_IVR_MIN), strict (research sticker)",
+    )
     args = parser.parse_args()
 
     period_id, p_start, p_end = resolve_period(args.period)
@@ -318,6 +326,7 @@ def main() -> None:
     prices = fetch_daily_prices(tickers, dl_start, use_end.strftime("%Y-%m-%d"))
     print(f"Daily prices: {prices.shape[0]} sessions × {prices.shape[1]} names")
 
+    gate = args.regime_gate or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict")
     phase1_run = run_options_sleeve_backtest(
         iv,
         prices,
@@ -325,6 +334,7 @@ def main() -> None:
         end=str(use_end.date()),
         mode="phase1",
         capital_usd=capital,
+        regime_gate=gate,
     )
     always_skip_run = run_options_sleeve_backtest(
         iv,
@@ -333,6 +343,7 @@ def main() -> None:
         end=str(use_end.date()),
         mode="always_skip",
         capital_usd=capital,
+        regime_gate=gate,
     )
     naive_run = run_options_sleeve_backtest(
         iv,
@@ -341,6 +352,7 @@ def main() -> None:
         end=str(use_end.date()),
         mode="naive_short_put",
         capital_usd=capital,
+        regime_gate=gate,
     )
     runs = {
         "phase1_rules": phase1_run.trades,
@@ -462,6 +474,7 @@ def main() -> None:
         capital_usd=capital,
         phase1_run=phase1_run,
         naive_run=naive_run,
+        regime_gate=gate,
     )
     summary_path.write_text(json.dumps(summary_payload, indent=2, sort_keys=True))
     print(f"\nWrote artifact: {artifact}")

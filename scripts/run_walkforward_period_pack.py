@@ -45,6 +45,7 @@ def _try_options_trades(
     iv_csv: Optional[str],
     from_supabase: bool,
     options_book_usd: float,
+    regime_gate: Optional[str] = None,
 ) -> tuple[str, Optional[pd.DataFrame], dict[str, Any]]:
     """Return (status, trades_df|None, meta)."""
     try:
@@ -88,14 +89,16 @@ def _try_options_trades(
     dl_start = (use_start - pd.Timedelta(days=400)).strftime("%Y-%m-%d")
     try:
         prices = fetch_daily_prices(tickers, dl_start, use_end.strftime("%Y-%m-%d"))
-        trades = run_options_sleeve_backtest(
+        sleeve = run_options_sleeve_backtest(
             iv,
             prices,
             start=str(use_start.date()),
             end=str(use_end.date()),
             mode="phase1",
             capital_usd=float(options_book_usd),
-        ).trades
+            regime_gate=regime_gate,  # type: ignore[arg-type]
+        )
+        trades = sleeve.trades
     except Exception as e:  # noqa: BLE001
         return "error", None, {"error": str(e)}
 
@@ -105,6 +108,9 @@ def _try_options_trades(
         "iv_rows": int(len(iv)),
         "n_trades": int(len(trades)),
         "clamped": bool(use_start != req_start or use_end != req_end),
+        "skips_by_reason": dict(sleeve.skips_by_reason),
+        "regime_gate": regime_gate
+        or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict"),
     }
     return "ok", trades, meta
 
@@ -272,10 +278,14 @@ def run_period_pack(
     iv_csv: Optional[str],
     from_supabase: bool,
     skip_options: bool,
+    regime_gate: Optional[str] = None,
 ) -> dict[str, Any]:
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    assumptions = research_assumptions(cost_bps_one_way=cost_bps)
+    assumptions = research_assumptions(
+        cost_bps_one_way=cost_bps,
+        regime_gate=regime_gate,
+    )
     period_rows: list[dict[str, Any]] = []
 
     universe = None
@@ -332,6 +342,7 @@ def run_period_pack(
                 iv_csv=iv_csv,
                 from_supabase=from_supabase,
                 options_book_usd=float(assumptions["options_book_usd"]),
+                regime_gate=regime_gate or assumptions.get("regime_gate"),
             )
 
         row = _period_row_from_etf(
@@ -378,6 +389,12 @@ def main() -> None:
         action="store_true",
         help="ETF-only pack; options leg treated as idle cash in combined book",
     )
+    parser.add_argument(
+        "--regime-gate",
+        default=None,
+        choices=("off", "production", "strict"),
+        help="IVR entry gate for options sleeve (default: config OPTIONS_BACKTEST_REGIME_GATE)",
+    )
     args = parser.parse_args()
     periods = [p.strip().upper() for p in args.periods.split(",") if p.strip()]
     run_period_pack(
@@ -388,6 +405,7 @@ def main() -> None:
         iv_csv=args.iv_csv,
         from_supabase=bool(args.from_supabase),
         skip_options=bool(args.skip_options),
+        regime_gate=args.regime_gate,
     )
 
 

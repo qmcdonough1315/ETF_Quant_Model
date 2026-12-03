@@ -13,6 +13,7 @@ from modules.options_sleeve_backtest import (
     load_iv_history,
     point_in_time_ivr,
     resolve_iv_on_or_before,
+    resolve_regime_gate,
     run_options_sleeve_backtest,
     simulate_credit_trade,
     summarize_sleeve_runs,
@@ -358,6 +359,64 @@ def test_point_in_time_ivr_needs_min_observations():
     as_of = dates[-1]
     assert point_in_time_ivr(hist, "SPY", as_of) is None
     assert point_in_time_ivr(hist, "QQQ", as_of) is None
+
+
+def test_resolve_regime_gate_modes():
+    import config
+
+    gate, enforce, floor = resolve_regime_gate("strict")
+    assert gate == "strict"
+    assert enforce is True
+    assert floor == float(config.OPTIONS_BACKTEST_REQUIRE_IVR_ABOVE)
+
+    _, enforce_prod, prod_floor = resolve_regime_gate("production")
+    assert enforce_prod is True
+    assert prod_floor == float(config.OPTIONS_IVR_MIN)
+
+    _, enforce_off, _ = resolve_regime_gate("off")
+    assert enforce_off is False
+
+
+def test_ivr_gate_records_skips_under_strict(monkeypatch):
+    monkeypatch.setattr(
+        "modules.options_sleeve_backtest.point_in_time_ivr",
+        lambda *args, **kwargs: 25.0,
+    )
+    hist = _unit_iv_history()
+    px = _unit_prices()
+    run = run_options_sleeve_backtest(
+        hist,
+        px,
+        start="2025-02-01",
+        end="2025-04-30",
+        mode="naive_short_put",
+        universe=["SPY"],
+        regime_gate="strict",
+    )
+    assert run.trades.empty
+    assert run.skips_by_reason.get("ivr_gate", 0) >= 1
+
+
+def test_regime_gate_off_allows_trades_blocked_by_strict(monkeypatch):
+    monkeypatch.setattr(
+        "modules.options_sleeve_backtest.point_in_time_ivr",
+        lambda *args, **kwargs: 25.0,
+    )
+    hist = _unit_iv_history()
+    px = _unit_prices()
+    common = dict(
+        iv_history=hist,
+        prices=px,
+        start="2025-02-01",
+        end="2025-02-28",
+        mode="naive_short_put",
+        universe=["SPY"],
+    )
+    strict = run_options_sleeve_backtest(**common, regime_gate="strict")
+    off = run_options_sleeve_backtest(**common, regime_gate="off")
+    assert strict.trades.empty
+    assert strict.skips_by_reason.get("ivr_gate", 0) >= 1
+    assert len(off.trades) > 0
 
 
 def test_always_skip_has_zero_trades_phase1_can_trade():

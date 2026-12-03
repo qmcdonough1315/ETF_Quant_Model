@@ -27,12 +27,17 @@ def research_assumptions(
     *,
     cost_bps_one_way: Optional[float] = None,
     rebalance_step_months: int = 3,
+    regime_gate: Optional[str] = None,
 ) -> dict[str, Any]:
     bps = (
         float(cost_bps_one_way)
         if cost_bps_one_way is not None
         else float(config.RESEARCH_EQUITY_COST_BPS_ONE_WAY)
     )
+    from modules.options_sleeve_backtest import resolve_regime_gate
+
+    gate_arg = regime_gate or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict")
+    gate_label, enforce_ivr, ivr_floor = resolve_regime_gate(gate_arg)  # type: ignore[arg-type]
     return {
         "total_capital_usd": float(config.RESEARCH_TOTAL_CAPITAL_USD),
         "etf_weight": float(config.RESEARCH_ETF_WEIGHT),
@@ -46,6 +51,8 @@ def research_assumptions(
         "weighting": "Target_Weight",
         "headline_peer": str(config.RESEARCH_HEADLINE_PEER),
         "survivorship_complete": bool(survivorship_complete()),
+        "regime_gate": gate_label,
+        "options_ivr_entry_min": ivr_floor if enforce_ivr else None,
         "note": (
             "Allocator view is $100k at 50/50 ETF model / options book when IV history "
             "covers the window. Paper ops may still show $25k options sleeve + $25k "

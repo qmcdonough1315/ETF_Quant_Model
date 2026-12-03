@@ -46,10 +46,19 @@ class OptionsSignal:
     rationale: str
 
 
-def classify_regime(composite_score: float, iv_rank: float) -> Regime:
+def classify_regime(
+    composite_score: float,
+    iv_rank: float,
+    *,
+    ivr_min: Optional[float] = None,
+) -> Regime:
     """Quadrant map from the Short Option Overview."""
-    ivr_min = float(getattr(config, "OPTIONS_IVR_MIN", 30.0))
-    if iv_rank < ivr_min:
+    floor = (
+        float(ivr_min)
+        if ivr_min is not None
+        else float(getattr(config, "OPTIONS_IVR_MIN", 30.0))
+    )
+    if iv_rank < floor:
         return "q4_low_iv"
     if composite_score >= 0.5:
         return "q1_bullish_vol_seller"
@@ -120,6 +129,7 @@ def build_signal(
     iv_rank: Optional[float],
     *,
     kill_switch_active: Optional[bool] = None,
+    ivr_min: Optional[float] = None,
 ) -> OptionsSignal:
     """
     Map composite × IVR → structure. Missing/non-finite IVR → skip_missing_iv
@@ -142,7 +152,7 @@ def build_signal(
         regime = "missing_iv"
         ivr_out = float("nan")
     else:
-        regime = classify_regime(composite_score, ivr)
+        regime = classify_regime(composite_score, ivr, ivr_min=ivr_min)
         ivr_out = ivr
     structure, short_delta, wing_delta, rationale = map_structure(regime)
     return OptionsSignal(

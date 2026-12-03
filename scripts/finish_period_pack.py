@@ -29,6 +29,7 @@ from modules.research_card import (
     research_assumptions,
     write_json,
 )
+from modules.research_allocator import book_mix_enabled, load_research_vix_monthly
 from modules.walkforward_metrics import blend_period_returns, periods_per_year_from_step
 from run_walkforward_backtest import resolve_period, run_walkforward_backtest
 

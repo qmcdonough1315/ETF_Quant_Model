@@ -77,9 +77,11 @@ def test_metrics_payload_ken_french_sharpe_matches_period_rf_helper():
     assert kf["sharpe"] != flat["sharpe"]
 
 
-def test_period_row_options_combined_use_ken_french_sharpe():
+def test_period_row_options_combined_use_ken_french_sharpe(monkeypatch):
     import importlib.util
     from pathlib import Path
+
+    monkeypatch.setattr("config.RESEARCH_BOOK_MIX_MODE", "fixed_50_50")
 
     pack_path = Path(__file__).resolve().parents[1] / "scripts" / "run_walkforward_period_pack.py"
     spec = importlib.util.spec_from_file_location("run_walkforward_period_pack", pack_path)

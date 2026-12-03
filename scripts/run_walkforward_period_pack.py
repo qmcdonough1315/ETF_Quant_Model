@@ -35,6 +35,13 @@ from modules.research_card import (
     write_json,
 )
 from modules.options_mtm import options_mtm_metrics_for_trades
+from modules.research_allocator import (
+    blend_period_returns_dynamic,
+    book_mix_enabled,
+    build_window_mix_series,
+    load_research_vix_monthly,
+    mix_summary_stats,
+)
 from modules.walkforward_metrics import blend_period_returns, exclude_error_windows
 from run_walkforward_backtest import resolve_period, run_walkforward_backtest
 
@@ -118,6 +125,37 @@ def _try_options_trades(
     return "ok", trades, meta, prices, iv
 
 
+def _combined_extra_fields(
+    *,
+    comb_status: str,
+    comb_etf_w: float,
+    comb_opt_w: float,
+    has_usable_options: bool,
+    mix_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    extra: dict[str, Any] = {
+        "status": comb_status,
+        "etf_weight": comb_etf_w,
+        "options_weight": comb_opt_w,
+        "note": (
+            None
+            if has_usable_options
+            else "100% ETF sleeve — options IV uncovered for this period."
+        ),
+    }
+    if mix_rows:
+        extra.update(mix_summary_stats(mix_rows))
+        extra["options_weight_target"] = [r["options_weight_target"] for r in mix_rows]
+        extra["options_weight_realized"] = [r["options_weight_realized"] for r in mix_rows]
+        extra["etf_weight_target"] = [r["etf_weight_target"] for r in mix_rows]
+        extra["etf_weight_realized"] = [r["etf_weight_realized"] for r in mix_rows]
+        extra["cash_weight_realized"] = [r["cash_weight_realized"] for r in mix_rows]
+        extra["vix_lagged"] = [r.get("vix_lagged") for r in mix_rows]
+        extra["vix_asof"] = [r.get("vix_asof") for r in mix_rows]
+        extra["holding_start"] = [r.get("holding_start") for r in mix_rows]
+    return extra
+
+
 def _period_row_from_etf(
     period_id: str,
     results_df: pd.DataFrame,
@@ -128,6 +166,7 @@ def _period_row_from_etf(
     assumptions: dict[str, Any],
     options_prices: Optional[pd.DataFrame] = None,
     options_iv: Optional[pd.DataFrame] = None,
+    vix_monthly: Optional[pd.Series] = None,
 ) -> dict[str, Any]:
     spec = config.BACKTEST_PERIODS[period_id]
     horizon = results_df.attrs["horizon_label"]
@@ -211,6 +250,11 @@ def _period_row_from_etf(
                 opt_summary.update(mtm)
         comb_etf_w, comb_opt_w = etf_w, opt_w
         comb_status = "ok"
+        mix_rows: list[dict[str, Any]] = []
+        if book_mix_enabled() and windows:
+            starts = [w[0] for w in windows]
+            vix_series = vix_monthly if vix_monthly is not None else load_research_vix_monthly()
+            mix_rows, _ = build_window_mix_series(starts, vix_series)
         comb_capital = float(assumptions["total_capital_usd"])
     else:
         # No usable IV overlap: report options as uncovered and put 100% of the
@@ -241,9 +285,17 @@ def _period_row_from_etf(
         comb_etf_w, comb_opt_w = 1.0, 0.0
         comb_status = "etf_only_no_iv"
 
-    combined_rets = blend_period_returns(
-        etf_rets, opt_rets, left_weight=comb_etf_w, right_weight=comb_opt_w
-    )
+    if has_usable_options and mix_rows and len(mix_rows) == len(etf_rets):
+        rf_stub = period_rf if period_rf is not None else (rf / ppy if ppy > 0 else rf)
+        combined_rets = blend_period_returns_dynamic(
+            etf_rets, opt_rets, mix_rows, rf_per_period=rf_stub
+        )
+        comb_etf_w = float(mix_rows[-1]["etf_weight_realized"])
+        comb_opt_w = float(mix_rows[-1]["options_weight_realized"])
+    else:
+        combined_rets = blend_period_returns(
+            etf_rets, opt_rets, left_weight=comb_etf_w, right_weight=comb_opt_w
+        )
     peer_col = f"{peer}_Return_{horizon}"
     peer_rets = (
         pd.Series(scored[peer_col].to_numpy(), index=etf_rets.index, dtype=float)
@@ -259,16 +311,13 @@ def _period_row_from_etf(
         benchmark_returns=peer_rets,
         period_rf=period_rf,
         risk_free_source=rf_source if period_rf is not None else None,
-        extra={
-            "status": comb_status,
-            "etf_weight": comb_etf_w,
-            "options_weight": comb_opt_w,
-            "note": (
-                None
-                if has_usable_options
-                else "100% ETF sleeve — options IV uncovered for this period."
-            ),
-        },
+        extra=_combined_extra_fields(
+            comb_status=comb_status,
+            comb_etf_w=comb_etf_w,
+            comb_opt_w=comb_opt_w,
+            has_usable_options=has_usable_options,
+            mix_rows=mix_rows,
+        ),
     )
 
     etf_summary = dict(results_df.attrs["strategy_summary"])
@@ -312,6 +361,7 @@ def run_period_pack(
         regime_gate=regime_gate,
     )
     period_rows: list[dict[str, Any]] = []
+    vix_monthly = load_research_vix_monthly() if book_mix_enabled() else None
 
     universe = None
     if smoke:
@@ -385,6 +435,7 @@ def run_period_pack(
             assumptions=assumptions,
             options_prices=opt_prices,
             options_iv=opt_iv,
+            vix_monthly=vix_monthly,
         )
         period_rows.append(row)
         write_json(artifact_dir / "etf" / pid / "period_row.json", row)

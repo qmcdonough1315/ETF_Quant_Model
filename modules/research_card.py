@@ -38,10 +38,22 @@ def research_assumptions(
 
     gate_arg = regime_gate or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict")
     gate_label, enforce_ivr, ivr_floor = resolve_regime_gate(gate_arg)  # type: ignore[arg-type]
+    book_mix_mode = str(getattr(config, "RESEARCH_BOOK_MIX_MODE", "fixed_50_50"))
     return {
         "total_capital_usd": float(config.RESEARCH_TOTAL_CAPITAL_USD),
         "etf_weight": float(config.RESEARCH_ETF_WEIGHT),
         "options_weight": float(config.RESEARCH_OPTIONS_WEIGHT),
+        "book_mix_mode": book_mix_mode,
+        "book_mix_vix_schedule": (
+            "hero_50pct_peak_vix_26"
+            if book_mix_mode == "vix_schedule"
+            else None
+        ),
+        "book_mix_guideline_band_pp": (
+            float(getattr(config, "RESEARCH_VIX_MIX_GUIDELINE_BAND_PP", 5.0))
+            if book_mix_mode == "vix_schedule"
+            else None
+        ),
         "etf_capital_usd": float(config.RESEARCH_ETF_CAPITAL_USD),
         "options_book_usd": float(config.RESEARCH_OPTIONS_BOOK_USD),
         "options_book_includes_cash_reserve": True,
@@ -54,11 +66,14 @@ def research_assumptions(
         "regime_gate": gate_label,
         "options_ivr_entry_min": ivr_floor if enforce_ivr else None,
         "note": (
-            "Allocator view is $100k at 50/50 ETF model / options book when IV history "
-            "covers the window. Paper ops may still show $25k options sleeve + $25k "
-            "margin reserve; research collapses that reserve into the options book "
-            "(collateral for bets). When a period has no usable IV overlap, the "
-            "combined book assumes 100% ETF sleeve (no invented IV, no cash drag)."
+            "Allocator view is $100k ETF model + options book when IV history covers "
+            "the window. Hero book mix follows the VIX knot schedule (50% options peak "
+            "at VIX 26, ±5% guideline band). Paper ops may still show $25k options "
+            "sleeve + $25k margin reserve; research collapses reserve into the options "
+            "book. No force-sell ETF to raise options weight; target vs realized mix "
+            "is reported each rebalance window. Unused capacity earns the risk-free "
+            "stub in the combined blend. When a period has no usable IV overlap, the "
+            "combined book assumes 100% ETF sleeve (no invented IV)."
         ),
     }
 

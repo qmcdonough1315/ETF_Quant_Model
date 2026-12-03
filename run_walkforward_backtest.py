@@ -84,6 +84,15 @@ from modules.research_knobs import (
     report_card_banner,
     snapshot_research_knobs,
 )
+from modules.research_exits import (
+    decide_exit,
+    evaluate_month_scores,
+    exit_confirmation_assumptions,
+    forecast_only_exit,
+    periods_per_year_from_holds,
+    resolve_exit_rule,
+    summarize_exit_diagnostics,
+)
 from modules.walkforward_metrics import (
     calculate_sharpe_ratio_from_period_rf,
     exclude_error_windows,
@@ -207,12 +216,16 @@ def run_walkforward_backtest(
     tune: Optional[bool] = None,
     allow_unlocked_knobs: bool = False,
     locked_knobs_path: Optional[str | Path] = None,
+    exit_rule: Optional[str] = None,
 ) -> pd.DataFrame:
     """Walk-forward the ETF sleeve.
 
     ``tune`` defaults to the period's flag (``False`` for HOLD_OUT). A
     tune=False run freezes research knobs: it loads the lockfile, records
     ``frozen_knobs`` on the summary, and refuses in-run updates.
+
+    ``exit_rule``: ``calendar_3m`` | ``signal_with_confirmation`` |
+    ``signal_forecast_only`` (default from ``config.RESEARCH_EXIT_RULE``).
     """
     tune_flag = resolve_tune_flag(period_id, tune)
     freeze = prepare_knob_freeze(
@@ -240,7 +253,63 @@ def run_walkforward_backtest(
             no_tilts=no_tilts,
             tune_flag=tune_flag,
             freeze=freeze,
+            exit_rule=exit_rule,
         )
+
+
+def _portfolio_expected_3m_asof(
+    asof_date: pd.Timestamp,
+    holdings: list[str],
+    weights: pd.Series,
+    returns_df: pd.DataFrame,
+    factors: pd.DataFrame,
+    macro: pd.DataFrame,
+    vintages: Any,
+    *,
+    equal_weight: bool,
+    factor_tilts: dict[str, float],
+    no_tilts: bool,
+    max_holdings: int,
+) -> float:
+    """Point-in-time portfolio expected 3M return for current holdings."""
+    if not holdings:
+        return float("nan")
+    hist_returns = returns_df.loc[:asof_date]
+    cols = [c for c in holdings if c in hist_returns.columns]
+    if not cols:
+        return float("nan")
+    try:
+        hist_candidates = hist_returns.loc[:, cols]
+        hist_factors = ken_french_asof(factors, asof_date)
+        hist_macro = macro_asof(vintages, asof_date, market=macro)
+        beta_profiles = run_kalman_filter_regressions(hist_candidates, hist_factors)
+        forecast_report = generate_factor_forecasts(hist_factors, hist_macro)
+        with _apply_run_factor_tilts(factor_tilts, no_tilts=no_tilts):
+            top_picks_df, _tb, scores_df = score_and_rank_funds(
+                beta_profiles,
+                forecast_report,
+                prices=hist_candidates,
+                max_holdings=max_holdings,
+            )
+        if scores_df is None or scores_df.empty:
+            return float("nan")
+        scored = scores_df.set_index("Ticker")
+        if equal_weight:
+            w = pd.Series(1.0 / len(cols), index=cols, dtype=float)
+        else:
+            w = normalize_weights(weights, tickers=cols)
+        mu = 0.0
+        w_sum = 0.0
+        for t, wt in w.items():
+            if t not in scored.index or float(wt) <= 0:
+                continue
+            mu += float(wt) * float(scored.loc[t, "Total_Expected_Return_3M"])
+            w_sum += float(wt)
+        if w_sum <= 0:
+            return float("nan")
+        return mu / w_sum if abs(w_sum - 1.0) > 1e-9 else mu
+    except Exception:  # noqa: BLE001 — exit check must not kill the window
+        return float("nan")
 
 
 def _execute_walkforward(
@@ -262,6 +331,7 @@ def _execute_walkforward(
     no_tilts: bool = False,
     tune_flag: bool = True,
     freeze: KnobFreeze | None = None,
+    exit_rule: Optional[str] = None,
 ) -> pd.DataFrame:
     if freeze is None:
         raise RuntimeError("walk-forward knob freeze was not prepared")
@@ -278,6 +348,8 @@ def _execute_walkforward(
     if fail_on_error is None:
         # Report-card windows must not publish a Sharpe flattered by failed fits.
         fail_on_error = str(period_id).upper() in {"HOLD_OUT", "FULL"}
+    exit_rule_resolved = resolve_exit_rule(exit_rule)
+    exit_meta = exit_confirmation_assumptions(exit_rule=exit_rule_resolved)
     factor_tilts = resolve_factor_tilts(no_tilts=no_tilts)
     # Sole in-run fitting hook. No grid search runs today. A later tuner must
     # pass its chosen knobs here; tune=False raises instead of applying them.
@@ -313,6 +385,7 @@ def _execute_walkforward(
         print("headline_oos=True")
     _print_knob_freeze(freeze)
     print(f"Holding / rebalance step: {rebalance_step_months} months | mode: {mode}")
+    print(f"Exit rule: {exit_rule_resolved}")
     if no_tilts:
         print(
             "Factor tilts: every factor 1.0 for this run (--no-tilts). "
@@ -383,7 +456,8 @@ def _execute_walkforward(
     end_ts = pd.Timestamp(end_date) if end_date else all_dates.max()
     rebalance_dates = all_dates[(all_dates >= start_date) & (all_dates <= end_ts)]
 
-    if len(rebalance_dates) < rebalance_step_months + 1:
+    min_dates = 2 if exit_rule_resolved != "calendar_3m" else rebalance_step_months + 1
+    if len(rebalance_dates) < min_dates:
         print("Not enough date points to execute walk-forward steps.")
         _refuse_if_knobs_moved(freeze)
         return pd.DataFrame()
@@ -397,10 +471,25 @@ def _execute_walkforward(
     prev_weights: Optional[pd.Series] = None
     history: list[dict[str, Any]] = []
     kalman_runs: list[dict[str, Any]] = []
+    max_hold = int(exit_meta["max_hold_months"])
+    trail_m = int(exit_meta["trailing_months"])
+    conf_cutoff = float(exit_meta["confirmation_cutoff"])
+    dd_thr = float(exit_meta["drawdown_threshold"])
+    fo_n = int(exit_meta["forecast_only_n"])
+    fo_thr = float(exit_meta["forecast_only_threshold"])
+    blend_weights = dict(exit_meta["weights"])
+    calendar_step = (
+        rebalance_step_months
+        if exit_rule_resolved == "calendar_3m"
+        else int(exit_meta["calendar_step_months"])
+    )
 
-    for i in range(0, len(rebalance_dates) - rebalance_step_months, rebalance_step_months):
+    i = 0
+    n_dates = len(rebalance_dates)
+    while i < n_dates - 1:
+        if exit_rule_resolved == "calendar_3m" and i + calendar_step >= n_dates:
+            break
         current_date = rebalance_dates[i]
-        holding_dates = rebalance_dates[i + 1 : i + 1 + rebalance_step_months]
 
         hist_returns = returns_df.loc[:current_date]
         # Ken French month T is not available at month-end T (publication lag).
@@ -446,6 +535,148 @@ def _execute_walkforward(
                 top_picks_df = pd.DataFrame()
                 prev_weights = None
 
+        exit_reason = "calendar"
+        holding_months = calendar_step
+        hero_exit_flag = 0
+        forecast_only_exit_flag = 0
+        conf_blend = float("nan")
+        expected_at_exit = float("nan")
+
+        if exit_rule_resolved == "calendar_3m":
+            holding_dates = rebalance_dates[i + 1 : i + 1 + calendar_step]
+            next_i = i + calendar_step
+            exit_reason = "calendar"
+            holding_months = int(len(holding_dates))
+        else:
+            # Signal path: extend month-by-month until confirmation / forecast-only / max.
+            w_hold = (
+                top_picks_df.set_index("Ticker")["Target_Weight"]
+                if selected_tickers and not top_picks_df.empty
+                else pd.Series(dtype=float)
+            )
+            wealth = 1.0
+            wealth_path: list[float] = [1.0]
+            strat_monthlies: list[float] = []
+            voo_monthlies: list[float] = []
+            expected_series: list[float] = []
+            hold_end_offset = 1
+            exit_reason = "end_of_data"
+            for k in range(1, max_hold + 1):
+                if i + k >= n_dates:
+                    hold_end_offset = k - 1
+                    exit_reason = "end_of_data"
+                    break
+                month_date = rebalance_dates[i + k]
+                if selected_tickers and not top_picks_df.empty and not errored:
+                    mret = returns_df.loc[[month_date], selected_tickers]
+                    detail_m = portfolio_period_detail(
+                        mret, w_hold, equal_weight=equal_weight
+                    )
+                    month_r = float(detail_m.gross_return)
+                else:
+                    month_r = 0.0
+                voo_r = 0.0
+                if "VOO" in returns_df.columns:
+                    vr = returns_df.loc[month_date, "VOO"]
+                    voo_r = float(vr) if pd.notna(vr) else 0.0
+                strat_monthlies.append(month_r)
+                voo_monthlies.append(voo_r)
+                wealth *= 1.0 + month_r
+                wealth_path.append(wealth)
+
+                exp = _portfolio_expected_3m_asof(
+                    month_date,
+                    selected_tickers,
+                    w_hold,
+                    returns_df,
+                    factors,
+                    macro,
+                    vintages,
+                    equal_weight=equal_weight,
+                    factor_tilts=factor_tilts,
+                    no_tilts=no_tilts,
+                    max_holdings=max_holdings,
+                )
+                expected_series.append(exp)
+                scores = evaluate_month_scores(
+                    expected_3m=exp if exp == exp else 0.0,
+                    strategy_monthly=strat_monthlies,
+                    voo_monthly=voo_monthlies,
+                    wealth_path=wealth_path,
+                    weights=blend_weights,
+                    trailing_months=trail_m,
+                    drawdown_threshold=dd_thr,
+                )
+                conf_blend = float(scores["blend"])
+                expected_at_exit = float(scores["expected_3m"])
+                hero_fire = decide_exit(
+                    "signal_with_confirmation",
+                    scores=scores,
+                    recent_expected_3m=expected_series,
+                    months_held=k,
+                    max_hold_months=max_hold,
+                    cutoff=conf_cutoff,
+                )[0]
+                fo_fire = forecast_only_exit(
+                    expected_series, n=fo_n, threshold=fo_thr
+                )
+                should, reason = decide_exit(
+                    exit_rule_resolved,
+                    scores=scores,
+                    recent_expected_3m=expected_series,
+                    months_held=k,
+                    max_hold_months=max_hold,
+                    cutoff=conf_cutoff,
+                    forecast_only_n=fo_n,
+                    forecast_only_threshold=fo_thr,
+                )
+                hold_end_offset = k
+                if should:
+                    exit_reason = reason
+                    hero_exit_flag = 1 if hero_fire or reason == "confirmation" else 0
+                    forecast_only_exit_flag = 1 if fo_fire else 0
+                    if reason == "forecast_only":
+                        forecast_only_exit_flag = 1
+                    if reason == "confirmation":
+                        hero_exit_flag = 1
+                    break
+                # Track latent flags even when this rule did not fire yet.
+                if k == max_hold:
+                    exit_reason = "max_hold"
+                    hero_exit_flag = 1 if hero_fire else 0
+                    forecast_only_exit_flag = 1 if fo_fire else 0
+            if hold_end_offset < 1:
+                break
+            holding_dates = rebalance_dates[i + 1 : i + 1 + hold_end_offset]
+            holding_months = int(len(holding_dates))
+            next_i = i + hold_end_offset
+            # Latent comparison: would the other rule have exited this window?
+            if exit_rule_resolved == "signal_with_confirmation":
+                forecast_only_exit_flag = 1 if forecast_only_exit(
+                    expected_series, n=fo_n, threshold=fo_thr
+                ) else int(forecast_only_exit_flag)
+            elif exit_rule_resolved == "signal_forecast_only":
+                # Recompute final blend for hero flag comparison on this window.
+                if expected_series:
+                    last_scores = evaluate_month_scores(
+                        expected_3m=expected_series[-1] if expected_series[-1] == expected_series[-1] else 0.0,
+                        strategy_monthly=strat_monthlies,
+                        voo_monthly=voo_monthlies,
+                        wealth_path=wealth_path,
+                        weights=blend_weights,
+                        trailing_months=trail_m,
+                        drawdown_threshold=dd_thr,
+                    )
+                    conf_blend = float(last_scores["blend"])
+                    hero_exit_flag = 1 if decide_exit(
+                        "signal_with_confirmation",
+                        scores=last_scores,
+                        recent_expected_3m=expected_series,
+                        months_held=holding_months,
+                        max_hold_months=max_hold,
+                        cutoff=conf_cutoff,
+                    )[0] else 0
+
         cost = 0.0
         turnover = 0.0
         gross = 0.0
@@ -455,7 +686,7 @@ def _execute_walkforward(
             gross = float("nan")
             turnover = float("nan")
             cost = float("nan")
-        elif selected_tickers and not top_picks_df.empty:
+        elif selected_tickers and not top_picks_df.empty and len(holding_dates) > 0:
             period_returns = returns_df.loc[holding_dates, selected_tickers]
             weights = top_picks_df.set_index("Ticker")["Target_Weight"]
             detail = portfolio_period_detail(
@@ -473,6 +704,9 @@ def _execute_walkforward(
         else:
             strat_ret = 0.0
 
+        if len(holding_dates) == 0:
+            break
+
         row: dict[str, Any] = {
             "Rebalance_Date": current_date.strftime("%Y-%m"),
             "Holding_Window": (
@@ -480,6 +714,13 @@ def _execute_walkforward(
             ),
             "Holding_Start": holding_dates[0].strftime("%Y-%m"),
             "Holding_End": holding_dates[-1].strftime("%Y-%m"),
+            "Holding_Months": holding_months,
+            "Exit_Rule": exit_rule_resolved,
+            "Exit_Reason": exit_reason,
+            "Confirmation_Blend": conf_blend,
+            "Expected_3M_At_Exit": expected_at_exit,
+            "Hero_Exit_Flag": int(hero_exit_flag),
+            "Forecast_Only_Exit_Flag": int(forecast_only_exit_flag),
             "Top_Picks": ", ".join(selected_tickers),
             f"Strategy_Return_{horizon_label}": strat_ret,
             "Gross_Return": gross,
@@ -508,11 +749,21 @@ def _execute_walkforward(
             row[f"{bid}_Value"] = bench_values[bid]
 
         history.append(row)
+        i = next_i
 
     results_df = pd.DataFrame(history)
     if results_df.empty:
         _refuse_if_knobs_moved(freeze)
         return results_df
+
+    if exit_rule_resolved != "calendar_3m" and "Holding_Months" in results_df.columns:
+        hold_vals = [
+            int(x)
+            for x in pd.to_numeric(results_df["Holding_Months"], errors="coerce").dropna()
+        ]
+        periods_per_year = periods_per_year_from_holds(
+            hold_vals, fallback_step=rebalance_step_months
+        )
 
     rf_monthly = factors["RF"] if "RF" in factors.columns else None
     period_rf, rf_source = holding_window_rf_series(
@@ -541,6 +792,10 @@ def _execute_walkforward(
         if "Cost" in metric_df.columns
         else pd.Series(dtype=float)
     )
+    exit_diag = summarize_exit_diagnostics(
+        metric_df.to_dict(orient="records") if len(metric_df) else [],
+        hit_rate_vs_peer=None,
+    )
     strat_summary = metrics_payload(
         metric_df[ret_col] if ret_col in metric_df.columns else pd.Series(dtype=float),
         initial_capital=initial_capital,
@@ -556,8 +811,16 @@ def _execute_walkforward(
             "n_windows": int(len(results_df)),
             "n_error_windows": n_error_windows,
             "risk_free_source": rf_source,
+            "exit_rule": exit_rule_resolved,
+            "exit_diagnostics": exit_diag,
         },
     )
+    # Refresh hit rate into diagnostics after metrics_payload computes it.
+    exit_diag = summarize_exit_diagnostics(
+        metric_df.to_dict(orient="records") if len(metric_df) else [],
+        hit_rate_vs_peer=strat_summary.get("hit_rate_vs_benchmark"),
+    )
+    strat_summary["exit_diagnostics"] = exit_diag
     strat_summary["sharpe"] = calculate_sharpe_ratio_from_period_rf(
         metric_df[ret_col] if ret_col in metric_df.columns else pd.Series(dtype=float),
         metric_df["Period_RF"] if len(metric_df) else pd.Series(dtype=float),
@@ -706,6 +969,9 @@ def _execute_walkforward(
     results_df.attrs["macro_vintage_source"] = vintage_source
     results_df.attrs["factor_tilts"] = factor_tilts
     results_df.attrs["no_tilts"] = bool(no_tilts)
+    results_df.attrs["exit_rule"] = exit_rule_resolved
+    results_df.attrs["exit_confirmation"] = exit_meta
+    results_df.attrs["exit_diagnostics"] = exit_diag
     _refuse_if_knobs_moved(freeze)
     knob_fields = freeze.summary_fields()
     results_df.attrs["tune"] = knob_fields["tune"]
@@ -754,6 +1020,9 @@ def _write_period_artifacts(artifact_dir: Path, period_id: str, results_df: pd.D
         "headline_oos": _summary_headline_oos(period_id, results_df),
         "frozen_knobs": _summary_frozen_knobs(period_id, results_df),
         "knob_lock": results_df.attrs.get("knob_lock"),
+        "exit_rule": results_df.attrs.get("exit_rule"),
+        "exit_confirmation": results_df.attrs.get("exit_confirmation"),
+        "exit_diagnostics": results_df.attrs.get("exit_diagnostics"),
     }
     # JSON first (smaller / less brittle on some artifact mounts); CSV best-effort.
     write_json(out / "summary.json", summary)
@@ -911,6 +1180,16 @@ def main() -> None:
             "anyway. In-run fitting stays off, and the summary records the drift."
         ),
     )
+    parser.add_argument(
+        "--exit-rule",
+        default=None,
+        choices=("calendar_3m", "signal_with_confirmation", "signal_forecast_only"),
+        help=(
+            "Holding exit rule (default: config.RESEARCH_EXIT_RULE). "
+            "Hero=signal_with_confirmation; aggressive ablation=signal_forecast_only; "
+            "legacy=calendar_3m."
+        ),
+    )
     args = parser.parse_args()
 
     period_id, start, end, step, tune = resolve_period(
@@ -942,6 +1221,7 @@ def main() -> None:
         no_tilts=bool(args.no_tilts),
         tune=tune,
         allow_unlocked_knobs=bool(args.allow_unlocked_knobs),
+        exit_rule=args.exit_rule,
     )
 
 

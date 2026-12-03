@@ -360,6 +360,7 @@ def _run_offline(period_id: str, tmp_path, **kwargs):
         universe=["AAA"],
         fail_on_error=False,
         artifact_dir=tmp_path,
+        exit_rule="calendar_3m",
         **kwargs,
     )
 
@@ -381,6 +382,7 @@ def test_report_periods_exit_when_vintages_are_missing(monkeypatch, tmp_path, pe
             period_id=period_id,
             rebalance_step_months=1,
             universe=["AAA"],
+            exit_rule="calendar_3m",
         )
     assert _exit_code(exc.value) == 1
     message = str(exc.value.code)

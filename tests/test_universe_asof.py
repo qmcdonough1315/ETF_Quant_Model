@@ -289,6 +289,7 @@ def test_backtest_warns_when_no_delist_date_is_present(tmp_path, monkeypatch, ca
         universe=["AAA"],
         artifact_dir=tmp_path,
         fail_on_error=False,
+        exit_rule="calendar_3m",
     )
     message = capsys.readouterr().out
     assert "WARNING: survivorship_complete=False" in message

@@ -368,6 +368,11 @@ RESEARCH_BENCHMARKS = {
 }
 RESEARCH_HEADLINE_PEER = "VOO_JEPI_50_50"
 
+# Dynamic book mix (research allocator — not in locked_knobs.json).
+# Hero: VIX knot schedule peaking 50% options at VIX 26; see modules/research_allocator.py.
+RESEARCH_BOOK_MIX_MODE = "vix_schedule"  # "fixed_50_50" = legacy 50/50 blend
+RESEARCH_VIX_MIX_GUIDELINE_BAND_PP = 5.0
+
 # Paper DCA + tax-aware ledger
 # Ladder $50k over the ~3-month (13-week) min-hold so one vintage matures each week.
 # (Paper capital still matches research ETF leg; options ops split is below.)

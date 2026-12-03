@@ -34,6 +34,7 @@ from modules.research_card import (
     research_assumptions,
     write_json,
 )
+from modules.options_mtm import options_mtm_metrics_for_trades
 from modules.walkforward_metrics import blend_period_returns, exclude_error_windows
 from run_walkforward_backtest import resolve_period, run_walkforward_backtest
 
@@ -46,8 +47,8 @@ def _try_options_trades(
     from_supabase: bool,
     options_book_usd: float,
     regime_gate: Optional[str] = None,
-) -> tuple[str, Optional[pd.DataFrame], dict[str, Any]]:
-    """Return (status, trades_df|None, meta)."""
+) -> tuple[str, Optional[pd.DataFrame], dict[str, Any], Optional[pd.DataFrame], Optional[pd.DataFrame]]:
+    """Return (status, trades_df|None, meta, prices|None, iv|None for MTM)."""
     try:
         from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
         from modules.options_sleeve_backtest import (
@@ -57,15 +58,15 @@ def _try_options_trades(
         # Shared daily price helper lives on the options CLI module.
         from run_options_sleeve_backtest import fetch_daily_prices
     except Exception as e:  # noqa: BLE001
-        return "error", None, {"error": str(e)}
+        return "error", None, {"error": str(e)}, None, None
 
     try:
         iv_paths = [Path(iv_csv)] if iv_csv else None
         iv = load_iv_history(iv_paths, from_supabase=from_supabase)
     except FileNotFoundError as e:
-        return "uncovered", None, {"reason": str(e)}
+        return "uncovered", None, {"reason": str(e)}, None, None
     except Exception as e:  # noqa: BLE001
-        return "uncovered", None, {"reason": str(e)}
+        return "uncovered", None, {"reason": str(e)}, None, None
 
     iv_start, iv_end = iv["as_of_date"].min(), iv["as_of_date"].max()
     req_start = pd.Timestamp(start)
@@ -83,6 +84,8 @@ def _try_options_trades(
                 "requested_start": str(req_start.date()),
                 "requested_end": str(req_end.date()),
             },
+            None,
+            None,
         )
 
     tickers = list(PHASE1_OPTIONABLE_ETFS)
@@ -100,7 +103,7 @@ def _try_options_trades(
         )
         trades = sleeve.trades
     except Exception as e:  # noqa: BLE001
-        return "error", None, {"error": str(e)}
+        return "error", None, {"error": str(e)}, None, None
 
     meta = {
         "window_start": str(use_start.date()),
@@ -112,7 +115,7 @@ def _try_options_trades(
         "regime_gate": regime_gate
         or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict"),
     }
-    return "ok", trades, meta
+    return "ok", trades, meta, prices, iv
 
 
 def _period_row_from_etf(
@@ -123,6 +126,8 @@ def _period_row_from_etf(
     options_trades: Optional[pd.DataFrame],
     options_meta: dict[str, Any],
     assumptions: dict[str, Any],
+    options_prices: Optional[pd.DataFrame] = None,
+    options_iv: Optional[pd.DataFrame] = None,
 ) -> dict[str, Any]:
     spec = config.BACKTEST_PERIODS[period_id]
     horizon = results_df.attrs["horizon_label"]
@@ -184,6 +189,26 @@ def _period_row_from_etf(
             risk_free_source=rf_source if period_rf is not None else None,
             extra=opt_extra,
         )
+        if (
+            options_prices is not None
+            and options_iv is not None
+            and not options_trades.empty
+        ):
+            window_start = str(options_meta.get("window_start", results_df.attrs.get("start_date")))
+            window_end = str(options_meta.get("window_end", results_df.attrs.get("end_date")))
+            if window_end in ("None", "latest", "") or window_end is None:
+                window_end = str(options_meta.get("window_end", ""))
+            if window_start and window_end:
+                mtm = options_mtm_metrics_for_trades(
+                    options_trades,
+                    options_prices,
+                    options_iv,
+                    window_start=window_start,
+                    window_end=window_end,
+                    initial_capital=opt_cap,
+                    fallback_annual_rf=rf,
+                )
+                opt_summary.update(mtm)
         comb_etf_w, comb_opt_w = etf_w, opt_w
         comb_status = "ok"
         comb_capital = float(assumptions["total_capital_usd"])
@@ -334,9 +359,15 @@ def run_period_pack(
             continue
 
         if skip_options:
-            opt_status, trades, opt_meta = "skipped", None, {"reason": "skip_options"}
+            opt_status, trades, opt_meta, opt_prices, opt_iv = (
+                "skipped",
+                None,
+                {"reason": "skip_options"},
+                None,
+                None,
+            )
         else:
-            opt_status, trades, opt_meta = _try_options_trades(
+            opt_status, trades, opt_meta, opt_prices, opt_iv = _try_options_trades(
                 start,
                 end,
                 iv_csv=iv_csv,
@@ -352,6 +383,8 @@ def run_period_pack(
             options_trades=trades,
             options_meta=opt_meta,
             assumptions=assumptions,
+            options_prices=opt_prices,
+            options_iv=opt_iv,
         )
         period_rows.append(row)
         write_json(artifact_dir / "etf" / pid / "period_row.json", row)

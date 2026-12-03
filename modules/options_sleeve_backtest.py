@@ -82,6 +82,8 @@ class SleeveTradeResult:
     entry_pricing_mode: str = "mid_fallback"
     exit_pricing_mode: str = "mid_fallback"
     fees_usd: float = 0.0
+    entry_spot: float = 0.0
+    short_delta: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -785,6 +787,8 @@ def simulate_credit_trade(
         entry_pricing_mode=entry_pricing_mode,
         exit_pricing_mode=exit_pricing_mode,
         fees_usd=float(fees_usd),
+        entry_spot=float(entry_spot),
+        short_delta=float(short_delta),
     )
 
 
@@ -947,6 +951,8 @@ def run_options_sleeve_backtest(
                     entry_pricing_mode=result.entry_pricing_mode,
                     exit_pricing_mode=result.exit_pricing_mode,
                     fees_usd=result.fees_usd,
+                    entry_spot=result.entry_spot,
+                    short_delta=result.short_delta,
                 )
             )
 
@@ -968,6 +974,8 @@ def run_options_sleeve_backtest(
         "entry_pricing_mode",
         "exit_pricing_mode",
         "fees_usd",
+        "entry_spot",
+        "short_delta",
     ]
     if not trades:
         return SleeveBacktestResult(

@@ -18,10 +18,32 @@ from modules.walkforward_metrics import (
     blend_period_returns,
     calculate_sharpe_ratio_from_period_rf,
     hit_rate,
+    ken_french_daily_rf_series,
+    load_ken_french_rf_monthly,
+    max_drawdown_from_wealth,
     max_drawdown_from_returns,
     summarize_period_returns,
     total_return_from_path,
 )
+
+
+def test_max_drawdown_from_wealth_level_series():
+    import pytest
+
+    wealth = pd.Series([50_000.0, 52_000.0, 48_000.0, 51_000.0])
+    assert max_drawdown_from_wealth(wealth) == pytest.approx(48_000.0 / 52_000.0 - 1.0)
+
+
+def test_ken_french_daily_rf_forward_fill():
+    import pytest
+
+    monthly = load_ken_french_rf_monthly()
+    if monthly is None or monthly.empty:
+        pytest.skip("no local Ken French cache")
+    days = pd.bdate_range("2020-03-02", "2020-03-31")
+    daily, source = ken_french_daily_rf_series(monthly, days, fallback_annual=0.03)
+    assert len(daily) == len(days)
+    assert source == "ken_french"
 
 
 def test_max_drawdown_and_total_return():

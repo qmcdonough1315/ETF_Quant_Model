@@ -418,6 +418,10 @@ OPTIONS_BACKTEST_IV_LOOKBACK_DAYS = 365
 OPTIONS_BACKTEST_MAX_IV_STALE_DAYS = 5
 # point_in_time_ivr needs at least this many ATM IV rows in the lookback window.
 OPTIONS_BACKTEST_IVR_MIN_OBS = 120
+# Research strict sticker: min IV Rank to open new premium (default = production gate).
+OPTIONS_BACKTEST_REQUIRE_IVR_ABOVE = OPTIONS_IVR_MIN
+# off | production | strict — see run_options_sleeve_backtest.py --regime-gate
+OPTIONS_BACKTEST_REGIME_GATE = "strict"
 
 # Wave E — assignment / pin / ex-div (see OPTIONS_RISK_OPS.md)
 # Block new short-call risk when an ex-div falls within this many calendar days.

@@ -40,6 +40,28 @@ from modules.options_sleeve import (
 
 
 ExitReason = Literal["take_profit", "stop", "expiry", "skip", "no_data"]
+RegimeGate = Literal["off", "production", "strict"]
+
+
+def resolve_regime_gate(regime_gate: Optional[RegimeGate] = None) -> tuple[RegimeGate, bool, float]:
+    """
+  Return (gate_label, enforce_ivr_entry, ivr_floor).
+
+  off: no IVR floor (ablation). production: OPTIONS_IVR_MIN. strict: research sticker
+  OPTIONS_BACKTEST_REQUIRE_IVR_ABOVE (default equals production min).
+  """
+    raw = regime_gate or getattr(config, "OPTIONS_BACKTEST_REGIME_GATE", "strict")
+    gate = str(raw).strip().lower()
+    if gate not in {"off", "production", "strict"}:
+        raise ValueError(f"Unknown regime_gate {raw!r}; choose off, production, or strict.")
+    if gate == "off":
+        return "off", False, 0.0
+    if gate == "production":
+        floor = float(getattr(config, "OPTIONS_IVR_MIN", 30.0))
+        return "production", True, floor
+    default_min = float(getattr(config, "OPTIONS_IVR_MIN", 30.0))
+    floor = float(getattr(config, "OPTIONS_BACKTEST_REQUIRE_IVR_ABOVE", default_min))
+    return "strict", True, floor
 
 
 @dataclass(frozen=True)
@@ -783,6 +805,7 @@ def run_options_sleeve_backtest(
     mode: Literal["phase1", "always_skip", "naive_short_put"] = "phase1",
     kill_switch_active: bool = False,
     capital_usd: Optional[float] = None,
+    regime_gate: Optional[RegimeGate] = None,
 ) -> SleeveBacktestResult:
     """
     Monthly entry loop over Phase 1 names.
@@ -810,6 +833,13 @@ def run_options_sleeve_backtest(
 
     sessions = prices.index[(prices.index >= trade_start) & (prices.index <= end_ts)]
     entries = [d for d in _month_ends(sessions) if trade_start <= d <= end_ts]
+
+    gate_label, enforce_ivr, ivr_floor = resolve_regime_gate(regime_gate)
+    signal_ivr_min: Optional[float]
+    if enforce_ivr:
+        signal_ivr_min = ivr_floor
+    else:
+        signal_ivr_min = -1.0
 
     trades: list[SleeveTradeResult] = []
     ledger = _SkipLedger()
@@ -847,11 +877,21 @@ def run_options_sleeve_backtest(
             if mode == "always_skip":
                 ledger.record(ticker, "mode_skip")
                 continue
+
+            ivr_val = float(ivr) if ivr is not None else float("nan")
+            if (
+                enforce_ivr
+                and mode != "always_skip"
+                and ivr is not None
+                and float(ivr) < ivr_floor
+            ):
+                ledger.record(ticker, "ivr_gate")
+                continue
+
             if mode == "naive_short_put":
                 structure: Structure = "bull_put_spread"
                 short_delta = 0.25
                 composite = 0.0
-                ivr_val = float(ivr) if ivr is not None else float("nan")
             else:
                 composite = float(composites.get(ticker, 0.0))
                 ivr_val = float(ivr)  # type: ignore[arg-type]
@@ -860,8 +900,12 @@ def run_options_sleeve_backtest(
                     composite,
                     ivr_val,
                     kill_switch_active=kill_switch_active,
+                    ivr_min=signal_ivr_min,
                 )
-                if signal.structure in {"skip_low_iv", "skip_kill_switch"}:
+                if signal.structure == "skip_low_iv":
+                    ledger.record(ticker, "ivr_gate")
+                    continue
+                if signal.structure == "skip_kill_switch":
                     ledger.record(ticker, signal.structure)
                     continue
                 structure = signal.structure

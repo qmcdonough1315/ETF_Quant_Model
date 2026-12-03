@@ -46,7 +46,14 @@ Liquid ETF options: SPY, QQQ, IWM, and major sector ETFs (`PHASE1_OPTIONABLE_ETF
 ## Research backtest
 ```bash
 PYTHONPATH=. python3 run_options_sleeve_backtest.py --from-supabase
+# Strict research sticker (default): IVR ≥ OPTIONS_BACKTEST_REQUIRE_IVR_ABOVE (30)
+PYTHONPATH=. python3 run_options_sleeve_backtest.py --regime-gate strict
+# Ablation: no IVR floor on new premium entries
+PYTHONPATH=. python3 run_options_sleeve_backtest.py --regime-gate off
 ```
+
+Pack runs honor the same gate via `scripts/run_walkforward_period_pack.py --regime-gate` or
+`OPTIONS_BACKTEST_REGIME_GATE` in `config.py`. Skip ledgers record `ivr_gate` when entry is blocked.
 
 ## Code
 - Python: `modules/options_sleeve.py`, `modules/options_orders.py`, `modules/options_sleeve_backtest.py`, `modules/thetadata_iv_bootstrap.py`, `modules/databento_iv_bootstrap.py`, `modules/options_composite.py`, constants in `config.py`

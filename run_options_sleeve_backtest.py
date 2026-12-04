@@ -44,9 +44,9 @@ LIMITATIONS (read before trusting numbers)
 - Entry/exit package credit: sell@bid / buy@ask when IV rows carry quotes; else
   BS mid × OPTIONS_FILL_CREDIT_FRACTION. Round-trip fees: OPTIONS_CONTRACT_FEE_USD
   per contract per leg (open + close; assignment ignored).
-- Per-trade size uses the production per-name margin cap (~2% of book), not the
-  full $25k sleeve on every ticker. Concurrent multi-name risk is not netted to a
-  hard sleeve ceiling — treat aggregate P&L as an upper-bound research view.
+- Per-trade size uses min(name margin cap ~2% of book, remaining sector capacity
+  at OPTIONS_MAX_SECTOR_MARGIN_PCT of options+cash, options paper cap), not the
+  full $25k sleeve on every ticker.
 - Factor axis uses trailing ~3M return z-scores as a stand-in for weekly
   Total_Expected_Return_3M composites — same ±0.5 gates, different signal source.
 - IV history quality bounds the sample. Multi-year COVID/BEAR_22 need deeper
@@ -449,7 +449,7 @@ def main() -> None:
         f"- Window used: `{use_start.date()}` → `{use_end.date()}`",
         f"- IV rows: {len(iv)} ({iv_start.date()} → {iv_end.date()})",
         f"- Sleeve capital (benchmark denominator): ${capital:,.0f}",
-        f"- Per-trade sizing budget: name margin cap (see `max_name_margin_usd`)",
+        f"- Per-trade sizing budget: min(name cap, remaining sector capacity, options cap)",
         "",
         "## Benchmarks",
         "",

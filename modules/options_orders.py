@@ -16,7 +16,7 @@ from modules.options_sleeve import (
     OptionsSignal,
     Structure,
     build_signal,
-    max_name_margin_usd,
+    per_trade_margin_budget_usd,
     size_spread_contracts,
 )
 import config
@@ -335,6 +335,7 @@ def propose_defined_risk_trade(
     *,
     as_of: Optional[datetime] = None,
     capital_budget_usd: Optional[float] = None,
+    sector_margin_used_usd: float = 0.0,
     fill_credit_fraction: Optional[float] = None,
     next_ex_div: Optional[date] = None,
     kill_switch_active: Optional[bool] = None,
@@ -471,8 +472,10 @@ def propose_defined_risk_trade(
 
     budget = capital_budget_usd
     if budget is None:
-        options_cap = float(getattr(config, "OPTIONS_PAPER_CAPITAL_USD", 25_000))
-        budget = min(max_name_margin_usd(), options_cap)
+        # Name cap ∩ remaining sector capacity ∩ options paper sleeve.
+        budget = per_trade_margin_budget_usd(
+            sector_margin_used_usd=sector_margin_used_usd,
+        )
     qty = size_spread_contracts(credit, actual_width, budget)
     if qty < 1:
         return TradeProposalSkip(

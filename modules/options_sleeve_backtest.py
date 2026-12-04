@@ -35,7 +35,8 @@ from modules.options_sleeve import (
     PHASE1_OPTIONABLE_ETFS,
     Structure,
     build_signal,
-    max_name_margin_usd,
+    etf_sector,
+    per_trade_margin_budget_usd,
 )
 
 
@@ -561,6 +562,7 @@ def simulate_credit_trade(
     hold_dte: Optional[int] = None,
     fill_fraction: Optional[float] = None,
     capital_budget: Optional[float] = None,
+    sector_margin_used_usd: float = 0.0,
     profit_take_pct: Optional[float] = None,
     stop_multiple: Optional[float] = None,
 ) -> Optional[SleeveTradeResult]:
@@ -586,10 +588,11 @@ def simulate_credit_trade(
         if stop_multiple is not None
         else getattr(config, "OPTIONS_STOP_MULTIPLE", 2.0)
     )
-    # Match production propose path: size off per-name margin, not the whole sleeve.
+    # Match production propose path: name cap ∩ remaining sector capacity ∩ sleeve.
     if capital_budget is None:
-        options_cap = float(getattr(config, "OPTIONS_PAPER_CAPITAL_USD", 25_000.0))
-        budget = min(max_name_margin_usd(), options_cap)
+        budget = per_trade_margin_budget_usd(
+            sector_margin_used_usd=sector_margin_used_usd,
+        )
     else:
         budget = float(capital_budget)
 
@@ -819,12 +822,14 @@ def run_options_sleeve_backtest(
       - always_skip: no trades (benchmark)
       - naive_short_put: always bull-put when IV+price exist (ignore IVR/composite)
     """
-    # Per-trade budget mirrors options_orders (name margin cap), not full $25k each.
+    # Default path: per-trade budget = min(name cap, remaining sector capacity,
+    # options paper cap), matching propose_defined_risk_trade / simulate when
+    # capital_budget is None. Explicit capital_usd overrides that formula.
+    fixed_per_trade_budget: Optional[float]
     if capital_usd is None:
-        options_cap = float(getattr(config, "OPTIONS_PAPER_CAPITAL_USD", 25_000.0))
-        per_trade_budget = min(max_name_margin_usd(), options_cap)
+        fixed_per_trade_budget = None
     else:
-        per_trade_budget = float(capital_usd)
+        fixed_per_trade_budget = float(capital_usd)
     prices = prices.copy()
     prices.index = pd.to_datetime(prices.index).normalize()
     prices = prices.sort_index()
@@ -847,7 +852,21 @@ def run_options_sleeve_backtest(
 
     trades: list[SleeveTradeResult] = []
     ledger = _SkipLedger()
+    # Open defined-risk margin by sector (ETF_CATEGORY_BY_TICKER); freed on exit.
+    open_sector_margin: dict[str, float] = defaultdict(float)
+    open_lots: list[tuple[pd.Timestamp, str, float]] = []
     for entry in entries:
+        # Release margin for trades that have already exited by this entry date.
+        still_open: list[tuple[pd.Timestamp, str, float]] = []
+        for exit_dt, sector_key, margin in open_lots:
+            if pd.Timestamp(exit_dt).normalize() <= pd.Timestamp(entry).normalize():
+                open_sector_margin[sector_key] = max(
+                    open_sector_margin[sector_key] - margin, 0.0
+                )
+            else:
+                still_open.append((exit_dt, sector_key, margin))
+        open_lots = still_open
+
         composites = trailing_return_composites(prices, entry, universe=universe)
         for ticker in universe:
             ticker = str(ticker).upper()
@@ -915,6 +934,16 @@ def run_options_sleeve_backtest(
                 structure = signal.structure
                 short_delta = signal.short_delta
 
+            sector_key = etf_sector(ticker) or f"unknown:{ticker}"
+            sector_used = float(open_sector_margin.get(sector_key, 0.0))
+            if fixed_per_trade_budget is None:
+                # Same formula as propose / simulate when capital_budget is None.
+                per_trade_budget = per_trade_margin_budget_usd(
+                    sector_margin_used_usd=sector_used,
+                )
+            else:
+                per_trade_budget = fixed_per_trade_budget
+
             result = simulate_credit_trade(
                 structure,
                 entry_eff,
@@ -933,6 +962,10 @@ def run_options_sleeve_backtest(
                 ledger.record(
                     ticker, "stale_iv_mark_days", result.stale_iv_mark_days
                 )
+            open_sector_margin[sector_key] = sector_used + float(result.max_loss_usd)
+            open_lots.append(
+                (pd.Timestamp(result.exit_date).normalize(), sector_key, float(result.max_loss_usd))
+            )
             trades.append(
                 SleeveTradeResult(
                     entry_date=result.entry_date,

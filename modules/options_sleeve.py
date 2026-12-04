@@ -179,6 +179,54 @@ def max_sector_margin_usd(options_plus_cash_usd: float = 50_000.0) -> float:
     return options_plus_cash_usd * pct
 
 
+def options_plus_cash_usd() -> float:
+    """Ops options sleeve + pledged cash reserve (sector-cap base)."""
+    paper = float(getattr(config, "OPTIONS_PAPER_CAPITAL_USD", 25_000.0))
+    cash = float(getattr(config, "CASH_MARGIN_RESERVE_USD", 25_000.0))
+    return paper + cash
+
+
+def etf_sector(ticker: str) -> Optional[str]:
+    """Map ticker → ETF_CATEGORY_BY_TICKER sector (or None if unknown)."""
+    return config.ETF_CATEGORY_BY_TICKER.get(str(ticker).upper())
+
+
+def remaining_sector_margin_usd(
+    sector_margin_used_usd: float = 0.0,
+    *,
+    options_plus_cash: Optional[float] = None,
+) -> float:
+    """
+    Remaining aggregate options margin for one sector before hitting
+    OPTIONS_MAX_SECTOR_MARGIN_PCT of options-plus-cash.
+    """
+    base = options_plus_cash if options_plus_cash is not None else options_plus_cash_usd()
+    cap = max_sector_margin_usd(base)
+    used = max(float(sector_margin_used_usd), 0.0)
+    return max(cap - used, 0.0)
+
+
+def per_trade_margin_budget_usd(
+    *,
+    sector_margin_used_usd: float = 0.0,
+    total_book_usd: float = 100_000.0,
+    options_plus_cash: Optional[float] = None,
+) -> float:
+    """
+    Per-trade budget: min(name cap, remaining sector capacity, options paper cap).
+
+    Sector capacity is an aggregate; pass margin already used in the ticker's
+    sector so a second name cannot breach OPTIONS_MAX_SECTOR_MARGIN_PCT.
+    """
+    options_cap = float(getattr(config, "OPTIONS_PAPER_CAPITAL_USD", 25_000.0))
+    name_cap = max_name_margin_usd(total_book_usd)
+    sector_room = remaining_sector_margin_usd(
+        sector_margin_used_usd,
+        options_plus_cash=options_plus_cash,
+    )
+    return float(min(name_cap, sector_room, options_cap))
+
+
 def size_spread_contracts(
     credit_per_share: float,
     width: float,

@@ -48,11 +48,36 @@ ET = ZoneInfo("America/New_York")
 DEFAULT_BUDGET_USD = 125.0
 DEFAULT_START = date(2019, 11, 10)
 DEFAULT_END = date(2025, 11, 10)
-# Repo-relative. Callers that pass no artifact write the markdown and the
-# JSON sidecar under data/option_iv_history/ from the repo root.
-DEFAULT_COST_ESTIMATE_PATH = Path(
-    "data/option_iv_history/databento_iv_cost_estimate.md"
+# Local Mac checkout (Quinn). Cloud / other hosts fall back to repo-relative.
+_LOCAL_MAC_IV_HISTORY_DIR = Path(
+    "/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history"
 )
+_REPO_IV_HISTORY_DIR = Path("data/option_iv_history")
+
+
+def default_iv_history_dir() -> Path:
+    """
+    Directory for Databento / IV bootstrap CSV artifacts.
+
+    Order: ``ETF_IV_HISTORY_DIR`` env → existing Mac checkout path →
+    repo-relative ``data/option_iv_history``. Cloud agents cannot write to the
+    Mac path; set ``ETF_IV_HISTORY_DIR`` or pass ``--artifact`` explicitly.
+    """
+    env = os.environ.get("ETF_IV_HISTORY_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    if _LOCAL_MAC_IV_HISTORY_DIR.is_dir():
+        return _LOCAL_MAC_IV_HISTORY_DIR
+    return _REPO_IV_HISTORY_DIR
+
+
+def default_iv_artifact_path(filename: str = "atm_iv_databento.csv") -> Path:
+    return default_iv_history_dir() / filename
+
+
+# Callers that pass no artifact write the markdown and the JSON sidecar next to
+# the IV CSVs (Mac checkout when present, else repo-relative).
+DEFAULT_COST_ESTIMATE_PATH = default_iv_history_dir() / "databento_iv_cost_estimate.md"
 # Last 10 minutes of RTH — EOD NBBO proxy (aligns to Databento 10-minute cost boundaries).
 EOD_START_ET = time(15, 50)
 EOD_END_ET = time(16, 0)
@@ -1516,7 +1541,7 @@ def run_bootstrap(
     the artifact on ``(as_of_date, ticker)`` unless ``overwrite`` is set.
     """
     tickers_t = [str(t).upper() for t in tickers]
-    out = artifact_path or Path("data/option_iv_history/atm_iv_databento.csv")
+    out = artifact_path or default_iv_artifact_path()
     budget = [float(budget_usd)]
 
     if days_from_gaps is not None:

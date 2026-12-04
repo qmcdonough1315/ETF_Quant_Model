@@ -29,9 +29,9 @@ Example:
     --tickers SPY,QQQ,IWM --start 2019-11-10 --end 2026-11-20 \\
     --budget 125 --backwards
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py \\
-    --days-from-gaps data/option_iv_history/atm_iv_databento.gaps.csv \\
-    --skip-existing data/option_iv_history/atm_iv_databento.csv \\
-    --artifact data/option_iv_history/atm_iv_databento.csv \\
+    --days-from-gaps /Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history/atm_iv_databento.gaps.csv \\
+    --skip-existing /Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history/atm_iv_databento.csv \\
+    --artifact /Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history/atm_iv_databento.csv \\
     --budget 125
 """
 
@@ -50,6 +50,7 @@ from modules.databento_iv_bootstrap import (
     DEFAULT_BUDGET_USD,
     DEFAULT_END,
     DEFAULT_START,
+    default_iv_artifact_path,
     estimate_explicit_eod_usd,
     latest_weekday,
     resolve_explicit_pairs,
@@ -80,7 +81,14 @@ def main() -> None:
     parser.add_argument(
         "--artifact",
         type=Path,
-        default=Path("data/option_iv_history/atm_iv_databento.csv"),
+        default=None,
+        help=(
+            "Output CSV path (default: "
+            f"{default_iv_artifact_path()} — prefers "
+            "/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history "
+            "when that directory exists, else repo-relative data/option_iv_history; "
+            "override with ETF_IV_HISTORY_DIR)"
+        ),
     )
     parser.add_argument(
         "--cost-only",
@@ -137,6 +145,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+    if args.artifact is None:
+        args.artifact = default_iv_artifact_path()
     end = args.end
     if end is None:
         end = latest_weekday() if args.backwards else DEFAULT_END

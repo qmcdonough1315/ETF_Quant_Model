@@ -17,6 +17,8 @@ from modules.databento_iv_bootstrap import (
     bootstrap_eod_backwards,
     bootstrap_symbol_eod,
     cbbo_df_to_option_day,
+    default_iv_artifact_path,
+    default_iv_history_dir,
     estimate_cost_report,
     filled_atm_keys,
     heuristic_eod_cbbo_cost,
@@ -32,6 +34,24 @@ from modules.databento_iv_bootstrap import (
 from modules.thetadata_iv_bootstrap import AtmIvRow
 
 ET = ZoneInfo("America/New_York")
+
+
+def test_default_iv_history_dir_env_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("ETF_IV_HISTORY_DIR", str(tmp_path / "iv"))
+    assert default_iv_history_dir() == tmp_path / "iv"
+    assert default_iv_artifact_path("atm_iv_databento_xlk.csv") == (
+        tmp_path / "iv" / "atm_iv_databento_xlk.csv"
+    )
+
+
+def test_default_iv_history_dir_falls_back_to_repo_relative(monkeypatch):
+    monkeypatch.delenv("ETF_IV_HISTORY_DIR", raising=False)
+    with patch(
+        "modules.databento_iv_bootstrap._LOCAL_MAC_IV_HISTORY_DIR",
+        Path("/nonexistent/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history"),
+    ):
+        assert default_iv_history_dir() == Path("data/option_iv_history")
+        assert default_iv_artifact_path().name == "atm_iv_databento.csv"
 
 
 def test_parse_occ_symbol():

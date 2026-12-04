@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Mapping, Optional
 
 import config
-from modules.options_sleeve import PHASE1_OPTIONABLE_ETFS
 
 
 INDEX_NAMES = frozenset({"SPY", "QQQ", "IWM"})
@@ -58,11 +57,3 @@ def check_leg_liquidity(
 def cap_contracts(ticker: str, qty: int) -> int:
     lim = liquidity_limits(ticker)
     return max(0, min(int(qty), int(lim["max_contracts"])))
-
-
-def phase1_liquidity_table() -> list[dict[str, Any]]:
-    rows = []
-    for t in PHASE1_OPTIONABLE_ETFS:
-        lim = liquidity_limits(t)
-        rows.append({"ticker": t, **lim})
-    return rows

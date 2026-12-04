@@ -52,6 +52,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from scripts.credit_confirm_report import (  # noqa: E402
+    _prepare_prices,
+    fetch_prices as fetch_closes,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_REPORTS = Path("/workspace/markets/weekly")
@@ -605,64 +610,6 @@ def apply_rolls(labels: list[Label], specs: list[str]) -> list[Label]:
     for spec in specs:
         labels = apply_roll(labels, spec)
     return labels
-
-
-def _normalize_index(index) -> pd.DatetimeIndex:
-    idx = pd.to_datetime(index)
-    if getattr(idx, "tz", None) is not None:
-        idx = idx.tz_localize(None)
-    return pd.DatetimeIndex(idx).normalize()
-
-
-def closes_from_download(raw: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
-    """Daily close panel from a yfinance download frame."""
-    if raw is None or len(raw) == 0:
-        return pd.DataFrame()
-    if isinstance(raw.columns, pd.MultiIndex):
-        fields = set(raw.columns.get_level_values(0))
-        if "Close" in fields:
-            closes = raw["Close"].copy()
-        elif "Close" in set(raw.columns.get_level_values(1)):
-            closes = raw.xs("Close", axis=1, level=1).copy()
-        else:
-            return pd.DataFrame()
-    else:
-        if "Close" not in raw.columns:
-            return pd.DataFrame()
-        label = str(tickers[0]).upper() if len(tickers) == 1 else "CLOSE"
-        closes = raw[["Close"]].rename(columns={"Close": label})
-    closes.index = _normalize_index(closes.index)
-    closes = closes.sort_index()
-    closes = closes[~closes.index.duplicated(keep="last")]
-    closes.columns = [str(column).upper() for column in closes.columns]
-    return closes
-
-
-def fetch_closes(tickers: list[str], start: str) -> pd.DataFrame:
-    """Adjusted daily closes. Tests pass a frame instead of calling this."""
-    import yfinance as yf
-
-    raw = yf.download(
-        tickers,
-        start=start,
-        interval="1d",
-        auto_adjust=True,
-        progress=False,
-        group_by="column",
-        threads=True,
-    )
-    return closes_from_download(raw, tickers)
-
-
-def _prepare_prices(prices: pd.DataFrame) -> pd.DataFrame:
-    if prices is None or len(prices) == 0:
-        return pd.DataFrame()
-    frame = prices.copy()
-    frame.index = _normalize_index(frame.index)
-    frame = frame.sort_index()
-    frame = frame[~frame.index.duplicated(keep="last")]
-    frame.columns = [str(column).upper() for column in frame.columns]
-    return frame
 
 
 def _series(prices: pd.DataFrame, ticker: str) -> pd.Series | None:

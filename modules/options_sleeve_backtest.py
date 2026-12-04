@@ -398,21 +398,6 @@ def resolve_iv_on_or_before(
     return IvLookup(row=row, miss_reason=None)
 
 
-def atm_iv_on_or_before(
-    history: pd.DataFrame,
-    ticker: str,
-    as_of: pd.Timestamp,
-    *,
-    max_stale_days: Optional[int] = None,
-) -> Optional[float]:
-    hit = resolve_iv_on_or_before(
-        history, ticker, as_of, max_stale_days=max_stale_days
-    )
-    if hit.row is None:
-        return None
-    return float(hit.row["atm_iv"])
-
-
 def trailing_return_composites(
     prices: pd.DataFrame,
     as_of: pd.Timestamp,

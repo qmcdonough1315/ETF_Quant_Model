@@ -317,11 +317,22 @@ def test_export_success_still_returns(monkeypatch, capsys):
 
 
 def _patch_main(monkeypatch, tmp_path, *, export, paper):
+    from datetime import datetime
+
+    from tests.test_live_data_freshness import _macro_panel
+
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         "main.live_decision_asof",
         lambda today=None: pd.Period("2026-11", freq="M"),
     )
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 23)
+
+    monkeypatch.setattr("main.datetime", _FixedDatetime)
     monkeypatch.setattr("main._load_wash_restricted_tickers", lambda: [])
     monkeypatch.setattr("main.run_kalman_filter_regressions", lambda *args, **kwargs: {})
     monkeypatch.setattr(
@@ -349,9 +360,7 @@ def _patch_main(monkeypatch, tmp_path, *, export, paper):
     factors = pd.DataFrame({"Mkt_RF": [0.01] * len(idx)}, index=idx)
     factors.attrs["source"] = "live"
     factors.attrs["latest_month"] = idx.max()
-    macro = pd.DataFrame({"vix": [1.0] * len(idx)}, index=idx)
-    macro.attrs["source"] = "live"
-    macro.attrs["latest_month"] = idx.max()
+    macro = _macro_panel("2026-10", daily_end="2026-11", source="live")
     monkeypatch.setattr(
         "main.fetch_all_data",
         lambda *args, **kwargs: (pd.DataFrame(), factors, macro),

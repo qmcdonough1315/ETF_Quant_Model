@@ -162,15 +162,30 @@ KALMAN_SEED_MONTHS = 24
 # Ken French monthly factor files for calendar month T are typically published
 # early in T+1. At a month-end T decision, only factors through T-1 are known.
 KEN_FRENCH_PUBLICATION_LAG_MONTHS = 1
+# Calendar day Ken French usually posts the prior month's factors (early in T+1).
+KEN_FRENCH_TYPICAL_RELEASE_DAY = 20
 
-# Live weekly job. Age is the current calendar month minus the latest data
-# month. October factors in November are age 1, which is the publication lag,
-# not a stale file. More than FACTOR_STALE_AFTER_MONTHS (or more than
-# MACRO_STALE_AFTER_MONTHS for FRED) refuses the run before any write when
-# FAIL_ON_STALE_DATA is true. Set the flag false only to publish anyway; the
-# Supabase payload then includes data_staleness rows.
+# Live weekly job staleness (modules/point_in_time.py). Ken French and macro are
+# judged against per-source expected latest months from publication schedules,
+# not a flat “decision month minus N” for the whole frame. Ken French: expected
+# latest is decision month minus (lag+2) before KEN_FRENCH_TYPICAL_RELEASE_DAY
+# on the run date, else minus (lag+1); stale when the file's newest month is
+# older than that. Macro: each FRED series in MACRO_FRED_SERIES is checked with
+# MACRO_PUBLICATION_LAG_MONTHS; the worst offending series is reported as
+# macro:<series_id>. When FAIL_ON_STALE_DATA is true, any stale input refuses
+# the run before any write; when false, Supabase export includes data_staleness
+# rows. FACTOR_STALE_AFTER_MONTHS and MACRO_STALE_AFTER_MONTHS remain documented
+# legacy caps and are not used by the live staleness checks.
 FACTOR_STALE_AFTER_MONTHS = 2
 MACRO_STALE_AFTER_MONTHS = 1
+
+# Months after the observation month a FRED series is expected to be available
+# at month-end (monthly national accounts ≈2; market/daily series resampled ≈0).
+MACRO_PUBLICATION_LAG_MONTHS = {
+    "CPIAUCSL": 2,
+    "M2SL": 2,
+    "INDPRO": 2,
+}
 FAIL_ON_STALE_DATA = True
 
 # Overweight high-return value/investment factors; keep a milder momentum tilt

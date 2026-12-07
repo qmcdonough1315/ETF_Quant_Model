@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -18,6 +18,7 @@ from modules.data_ingestion import fetch_etf_returns, fetch_ken_french_factors, 
 from modules.point_in_time import (
     data_staleness_records,
     ken_french_asof,
+    ken_french_expected_latest_month,
     live_decision_asof,
     warn_stale_factors,
 )
@@ -59,6 +60,28 @@ def _panel(end: str, columns: list[str], source: str | None) -> pd.DataFrame:
     return frame
 
 
+def _macro_panel(
+    monthly_end: str,
+    *,
+    daily_end: str | None = None,
+    source: str = "live",
+) -> pd.DataFrame:
+    """Macro frame with monthly national accounts through `monthly_end` and market series through `daily_end`."""
+    if daily_end is None:
+        daily_end = monthly_end
+    end = max(pd.Period(monthly_end, freq="M"), pd.Period(daily_end, freq="M"))
+    idx = pd.period_range(end=end, periods=6, freq="M")
+    frame = pd.DataFrame(index=idx)
+    monthly_cap = pd.Period(monthly_end, freq="M")
+    daily_cap = pd.Period(daily_end, freq="M")
+    for series_id, column in config.MACRO_FRED_SERIES.items():
+        cap = monthly_cap if config.MACRO_PUBLICATION_LAG_MONTHS.get(series_id, 0) else daily_cap
+        frame[column] = [0.01 if period <= cap else float("nan") for period in idx]
+    frame.attrs["source"] = source
+    frame.attrs["latest_month"] = idx.max()
+    return frame
+
+
 def _yahoo_bars(months: list[str]) -> pd.DataFrame:
     idx = pd.to_datetime(months)
     close = pd.DataFrame(
@@ -71,8 +94,16 @@ def _yahoo_bars(months: list[str]) -> pd.DataFrame:
     return pd.concat({"Close": close}, axis=1)
 
 
-def _patch_clock(monkeypatch) -> None:
+def _patch_clock(monkeypatch, run_date: date | None = None) -> None:
     monkeypatch.setattr("main.live_decision_asof", lambda today=None: DECISION)
+    stamp = run_date or date(2026, 11, 23)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(stamp.year, stamp.month, stamp.day)
+
+    monkeypatch.setattr("main.datetime", _FixedDatetime)
 
 
 def _patch_downstream(monkeypatch, captured: dict) -> None:
@@ -150,20 +181,22 @@ def test_current_month_decision_keeps_the_previous_factor_month():
     assert lagged_twice.index.max() == pd.Period("2026-09", freq="M")
 
 
-def test_staleness_thresholds_are_more_than_two_and_one_month():
+def test_staleness_uses_publish_schedule_not_flat_month_caps():
     asof = DECISION
-    fresh_factors = _panel("2026-09", ["Mkt_RF"], "live")  # age 2, not more than 2
-    stale_factors = _panel("2026-08", ["Mkt_RF"], "cache")  # age 3
-    fresh_macro = _panel("2026-10", ["vix"], "live")  # age 1
-    stale_macro = _panel("2026-09", ["vix"], "cache")  # age 2
-    assert data_staleness_records(fresh_factors, fresh_macro, asof, "2026-11-23") == []
-    factor_rows = data_staleness_records(stale_factors, fresh_macro, asof, "2026-11-23")
+    run_day = "2026-11-23"
+    assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-09", freq="M")
+    fresh_factors = _panel("2026-09", ["Mkt_RF"], "live")
+    stale_factors = _panel("2026-08", ["Mkt_RF"], "cache")
+    fresh_macro = _macro_panel("2026-09", daily_end="2026-11")
+    stale_macro = _macro_panel("2026-08", daily_end="2026-11")
+    assert data_staleness_records(fresh_factors, fresh_macro, asof, run_day) == []
+    factor_rows = data_staleness_records(stale_factors, fresh_macro, asof, run_day)
     assert [row["ticker_or_factor"] for row in factor_rows] == ["factors:cache"]
     assert factor_rows[0]["data_type"] == "data_staleness"
     assert factor_rows[0]["value"] == pytest.approx(3.0)
-    macro_rows = data_staleness_records(fresh_factors, stale_macro, asof, "2026-11-23")
-    assert [row["ticker_or_factor"] for row in macro_rows] == ["macro:cache"]
-    assert macro_rows[0]["value"] == pytest.approx(2.0)
+    macro_rows = data_staleness_records(fresh_factors, stale_macro, asof, run_day)
+    assert macro_rows[0]["ticker_or_factor"] == "macro:CPIAUCSL"
+    assert macro_rows[0]["value"] == pytest.approx(3.0)
 
 
 def test_staleness_falls_back_to_the_index_without_attrs():
@@ -171,24 +204,27 @@ def test_staleness_falls_back_to_the_index_without_attrs():
         {"Mkt_RF": [0.01, 0.02, 0.03]},
         index=pd.period_range("2026-06", "2026-08", freq="M"),
     )
-    macro = pd.DataFrame(
-        {"vix": [1.0, 1.0, 1.0]},
-        index=pd.period_range("2026-08", "2026-10", freq="M"),
-    )
+    macro = _macro_panel("2026-08", daily_end="2026-10")
     rows = data_staleness_records(factors, macro, DECISION, "2026-11-23")
-    assert len(rows) == 1
-    assert rows[0]["ticker_or_factor"] == "factors:unknown"
-    assert rows[0]["value"] == pytest.approx(3.0)
+    tickers = {row["ticker_or_factor"] for row in rows}
+    assert "factors:unknown" in tickers
+    assert any(row["ticker_or_factor"].startswith("macro:") for row in rows)
 
 
-def test_warn_stale_factors_only_past_two_months(capsys):
-    assert warn_stale_factors(_panel("2026-09", ["Mkt_RF"], "live"), DECISION) is False
+def test_warn_stale_factors_when_behind_expected_month(capsys):
+    assert (
+        warn_stale_factors(_panel("2026-09", ["Mkt_RF"], "live"), DECISION, "2026-11-23")
+        is False
+    )
     assert capsys.readouterr().out == ""
-    assert warn_stale_factors(_panel("2026-08", ["Mkt_RF"], "cache"), DECISION) is True
+    assert (
+        warn_stale_factors(_panel("2026-08", ["Mkt_RF"], "cache"), DECISION, "2026-11-23")
+        is True
+    )
     message = capsys.readouterr().out
     assert "WARNING" in message
     assert "2026-08" in message
-    assert "more than 2 months" in message
+    assert "expected 2026-09" in message
 
 
 def test_fail_on_stale_data_defaults_true():
@@ -393,7 +429,7 @@ def test_main_keeps_previous_factor_month_and_publishes(monkeypatch, tmp_path, c
     captured: dict = {}
     _patch_downstream(monkeypatch, captured)
     factors = _panel("2026-10", ["Mkt_RF", "SMB", "HML", "RMW", "CMA", "WML"], "live")
-    macro = _panel("2026-10", ["vix"], "live")
+    macro = _macro_panel("2026-10", daily_end="2026-11")
     monkeypatch.setattr(
         "main.fetch_all_data",
         lambda *args, **kwargs: (pd.DataFrame(), factors, macro),
@@ -409,9 +445,9 @@ def test_main_keeps_previous_factor_month_and_publishes(monkeypatch, tmp_path, c
 
 def test_main_exits_before_write_when_factors_are_stale(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
-    _patch_clock(monkeypatch)
+    _patch_clock(monkeypatch, date(2026, 11, 23))
     factors = _panel("2026-08", ["Mkt_RF"], "cache")
-    macro = _panel("2026-10", ["vix"], "live")
+    macro = _macro_panel("2026-10", daily_end="2026-11")
     monkeypatch.setattr(
         "main.fetch_all_data",
         lambda *args, **kwargs: (pd.DataFrame(), factors, macro),
@@ -429,7 +465,7 @@ def test_main_exits_before_write_when_factors_are_stale(monkeypatch, tmp_path, c
     assert not (tmp_path / "data" / "realism").exists()
     output = capsys.readouterr().out
     assert "WARNING" in output
-    assert "more than 2 months" in output
+    assert "expected 2026-09" in output
     assert "data_staleness factors:cache" in output
     assert "age_months=3.0" in output
     assert "No artifact, Supabase, or paper write" in output
@@ -437,9 +473,9 @@ def test_main_exits_before_write_when_factors_are_stale(monkeypatch, tmp_path, c
 
 def test_main_exits_when_macro_is_more_than_one_month_stale(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
-    _patch_clock(monkeypatch)
+    _patch_clock(monkeypatch, date(2026, 11, 23))
     factors = _panel("2026-10", ["Mkt_RF"], "live")
-    macro = _panel("2026-09", ["vix"], "wayback")
+    macro = _macro_panel("2026-08", daily_end="2026-11", source="wayback")
     monkeypatch.setattr(
         "main.fetch_all_data",
         lambda *args, **kwargs: (pd.DataFrame(), factors, macro),
@@ -452,9 +488,7 @@ def test_main_exits_when_macro_is_more_than_one_month_stale(monkeypatch, tmp_pat
         main()
     assert exc.value.code == 1
     output = capsys.readouterr().out
-    assert "more than 2 months" not in output
-    assert "data_staleness macro:wayback" in output
-    assert "age_months=2.0" in output
+    assert "data_staleness macro:CPIAUCSL" in output
     assert not (tmp_path / "data" / "realism").exists()
 
 
@@ -464,7 +498,7 @@ def test_main_exports_staleness_when_flag_is_off(monkeypatch, tmp_path, capsys):
     captured: dict = {}
     _patch_downstream(monkeypatch, captured)
     factors = _panel("2026-08", ["Mkt_RF"], "cache")
-    macro = _panel("2026-10", ["vix"], "live")
+    macro = _macro_panel("2026-10", daily_end="2026-11")
     monkeypatch.setattr(
         "main.fetch_all_data",
         lambda *args, **kwargs: (pd.DataFrame(), factors, macro),
@@ -479,3 +513,49 @@ def test_main_exports_staleness_when_flag_is_off(monkeypatch, tmp_path, capsys):
     assert "FAIL_ON_STALE_DATA is off" in output
     # Newest published month is kept. Dating the decision at that month would drop it.
     assert captured["factors"].index.max() == pd.Period("2026-08", freq="M")
+
+
+def test_dec_2026_before_release_factors_through_september_are_fresh():
+    asof = live_decision_asof(date(2026, 12, 6))
+    run_day = "2026-12-06"
+    assert asof == pd.Period("2026-12", freq="M")
+    assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-09", freq="M")
+    factors = _panel("2026-09", ["Mkt_RF"], "live")
+    macro = _macro_panel("2026-10", daily_end="2026-12")
+    assert data_staleness_records(factors, macro, asof, run_day) == []
+    assert warn_stale_factors(factors, asof, run_day) is False
+
+
+@pytest.mark.parametrize("end", ["2026-08", "2026-07"])
+def test_dec_2026_before_release_refuses_older_factor_months(end):
+    asof = live_decision_asof(date(2026, 12, 6))
+    factors = _panel(end, ["Mkt_RF"], "cache")
+    macro = _macro_panel("2026-10", daily_end="2026-12")
+    rows = data_staleness_records(factors, macro, asof, "2026-12-06")
+    assert [row["ticker_or_factor"] for row in rows] == ["factors:cache"]
+
+
+def test_dec_2026_after_release_factors_through_september_are_stale():
+    asof = live_decision_asof(date(2026, 12, 21))
+    run_day = "2026-12-21"
+    assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-10", freq="M")
+    factors = _panel("2026-09", ["Mkt_RF"], "live")
+    macro = _macro_panel("2026-10", daily_end="2026-12")
+    rows = data_staleness_records(factors, macro, asof, run_day)
+    assert rows[0]["ticker_or_factor"] == "factors:live"
+    assert warn_stale_factors(factors, asof, run_day) is True
+
+
+def test_attach_bond_factors_preserves_ken_french_source(monkeypatch):
+    factors = _panel("2026-09", ["Mkt_RF", "RF"], "live")
+    bonds = pd.DataFrame(
+        {"TERM": [0.01, 0.02], "DEF": [0.0, 0.0]},
+        index=pd.period_range("2026-08", "2026-09", freq="M"),
+    )
+
+    monkeypatch.setattr("modules.data_ingestion.fetch_bond_factors", lambda *args, **kwargs: bonds)
+    from modules.data_ingestion import _attach_bond_factors
+
+    merged = _attach_bond_factors(factors, "2026-01-01")
+    assert merged.attrs["source"] == "live"
+    assert merged.attrs["latest_month"] == pd.Period("2026-09", freq="M")

@@ -1050,7 +1050,10 @@ def _attach_bond_factors(factors: pd.DataFrame, start_date: str) -> pd.DataFrame
                 "Fixed-income names stay on the six equity factors."
             )
         return factors
-    return factors.join(bonds[["TERM", "DEF"]], how="left")
+    attrs = dict(factors.attrs)
+    out = factors.join(bonds[["TERM", "DEF"]], how="left")
+    out.attrs.update(attrs)
+    return out
 
 
 def fetch_all_data(tickers, start_date="1996-01-01", use_cache=True):

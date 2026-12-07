@@ -132,33 +132,130 @@ def frame_source(frame: pd.DataFrame | None) -> str:
     return "unknown"
 
 
-def warn_stale_factors(factors: pd.DataFrame, asof, max_months: int | None = None) -> bool:
-    """Warn when the newest factor month is more than `max_months` old.
+def _run_calendar_day(execution_date: str | None) -> int:
+    if execution_date is None:
+        stamp = pd.Timestamp.today()
+    else:
+        stamp = pd.Timestamp(execution_date)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_convert("UTC").tz_localize(None)
+    return int(stamp.day)
 
-    Age is measured against `asof` (the live decision month). Returns True
-    when the warning fired.
-    """
-    limit = (
-        int(config.FACTOR_STALE_AFTER_MONTHS)
-        if max_months is None
-        else int(max_months)
+
+def ken_french_expected_latest_month(asof, execution_date: str | None = None) -> pd.Period:
+    """Newest Ken French month that should be on disk for this decision and run date."""
+    decision = _as_month(asof)
+    if decision is None:
+        raise ValueError(f"invalid decision asof: {asof!r}")
+    lag = int(config.KEN_FRENCH_PUBLICATION_LAG_MONTHS)
+    release_day = int(config.KEN_FRENCH_TYPICAL_RELEASE_DAY)
+    months_back = lag + (1 if _run_calendar_day(execution_date) >= release_day else 2)
+    return decision - months_back
+
+
+def _macro_publication_lag_months(series_id: str) -> int:
+    lags = getattr(config, "MACRO_PUBLICATION_LAG_MONTHS", {})
+    return int(lags.get(series_id, 0))
+
+
+def macro_series_expected_latest_month(series_id: str, asof) -> pd.Period:
+    decision = _as_month(asof)
+    if decision is None:
+        raise ValueError(f"invalid decision asof: {asof!r}")
+    return decision - _macro_publication_lag_months(series_id)
+
+
+def _column_latest_month(frame: pd.DataFrame, column: str) -> pd.Period | None:
+    if column not in frame.columns:
+        return None
+    series = frame[column].dropna()
+    if series.empty:
+        return None
+    return _as_month(series.index.max())
+
+
+def _months_before_expected(latest: pd.Period | None, expected: pd.Period) -> int | None:
+    if latest is None:
+        return None
+    gap = (expected.year - latest.year) * 12 + (expected.month - latest.month)
+    return gap if gap > 0 else 0
+
+
+def _ken_french_stale(
+    factors: pd.DataFrame | None,
+    asof,
+    execution_date: str,
+) -> tuple[bool, pd.Period | None, pd.Period | None, int | None]:
+    expected = ken_french_expected_latest_month(asof, execution_date)
+    latest = frame_latest_month(factors)
+    if latest is None:
+        return True, latest, expected, None
+    if latest < expected:
+        decision = _as_month(asof)
+        return True, latest, expected, months_behind(latest, decision)
+    return False, latest, expected, None
+
+
+def _macro_worst_stale_series(
+    macro: pd.DataFrame | None,
+    asof,
+) -> tuple[str | None, pd.Period | None, pd.Period | None, float | None]:
+    if macro is None or macro.empty:
+        return None, None, None, None
+    decision = _as_month(asof)
+    worst_id: str | None = None
+    worst_latest: pd.Period | None = None
+    worst_expected: pd.Period | None = None
+    worst_gap = -1
+    worst_age: float | None = None
+    for series_id, column in config.MACRO_FRED_SERIES.items():
+        expected = macro_series_expected_latest_month(series_id, asof)
+        latest = _column_latest_month(macro, column)
+        if latest is not None and latest >= expected:
+            continue
+        gap = _months_before_expected(latest, expected)
+        if gap is None:
+            score = 10_000
+            age = None
+        else:
+            score = gap
+            age = float(months_behind(latest, decision)) if latest is not None else None
+        if score > worst_gap:
+            worst_gap = score
+            worst_id = series_id
+            worst_latest = latest
+            worst_expected = expected
+            worst_age = age
+    if worst_id is None:
+        return None, None, None, None
+    return worst_id, worst_latest, worst_expected, worst_age
+
+
+def warn_stale_factors(
+    factors: pd.DataFrame,
+    asof,
+    execution_date: str | None = None,
+) -> bool:
+    """Warn when the newest factor month is older than the publish-schedule expectation."""
+    stale, latest, expected, age = _ken_french_stale(
+        factors,
+        asof,
+        execution_date or pd.Timestamp.today().strftime("%Y-%m-%d"),
     )
     decision = _as_month(asof)
-    latest = frame_latest_month(factors)
-    age = months_behind(latest, decision)
+    if not stale:
+        return False
     if latest is None or age is None:
         print(
             f"  • WARNING: Ken French factors have no month "
-            f"(decision month {decision}); treating them as more than {limit} months old."
+            f"(decision month {decision}; expected latest {expected})."
         )
         return True
-    if age > limit:
-        print(
-            f"  • WARNING: latest factor month {latest} is {age} months old "
-            f"(decision month {decision}); more than {limit} months."
-        )
-        return True
-    return False
+    print(
+        f"  • WARNING: latest factor month {latest} is behind expected {expected} "
+        f"(decision month {decision}; age_months={age})."
+    )
+    return True
 
 
 def data_staleness_records(
@@ -166,44 +263,35 @@ def data_staleness_records(
     macro: pd.DataFrame | None,
     asof,
     execution_date: str,
-    *,
-    factor_max_months: int | None = None,
-    macro_max_months: int | None = None,
 ) -> list[dict]:
-    """Supabase rows for inputs older than the live staleness limits.
+    """Supabase rows for inputs older than per-source expected latest months.
 
     One row per stale dataset. `data_type` is `data_staleness`.
-    `ticker_or_factor` is `factors:<source>` or `macro:<source>`.
-    `value` is the month age versus `asof`, or None when the frame has no month.
-    Factors are stale at more than 2 months; macro at more than 1 month.
+    `ticker_or_factor` is `factors:<source>` or `macro:<fred_series_id>`.
+    `value` is months behind the decision month for the offending latest month,
+    or None when no month is available.
     """
-    factor_limit = (
-        int(config.FACTOR_STALE_AFTER_MONTHS)
-        if factor_max_months is None
-        else int(factor_max_months)
-    )
-    macro_limit = (
-        int(config.MACRO_STALE_AFTER_MONTHS)
-        if macro_max_months is None
-        else int(macro_max_months)
-    )
-    decision = _as_month(asof)
     rows: list[dict] = []
-    for name, frame, limit in (
-        ("factors", factors, factor_limit),
-        ("macro", macro, macro_limit),
-    ):
-        latest = frame_latest_month(frame)
-        age = months_behind(latest, decision)
-        if age is None or age > limit:
-            rows.append(
-                {
-                    "execution_date": execution_date,
-                    "data_type": "data_staleness",
-                    "ticker_or_factor": f"{name}:{frame_source(frame)}",
-                    "value": None if age is None else float(age),
-                }
-            )
+    factor_stale, _, _, factor_age = _ken_french_stale(factors, asof, execution_date)
+    if factor_stale:
+        rows.append(
+            {
+                "execution_date": execution_date,
+                "data_type": "data_staleness",
+                "ticker_or_factor": f"factors:{frame_source(factors)}",
+                "value": None if factor_age is None else float(factor_age),
+            }
+        )
+    macro_id, _, _, macro_age = _macro_worst_stale_series(macro, asof)
+    if macro_id is not None:
+        rows.append(
+            {
+                "execution_date": execution_date,
+                "data_type": "data_staleness",
+                "ticker_or_factor": f"macro:{macro_id}",
+                "value": macro_age,
+            }
+        )
     return rows
 
 

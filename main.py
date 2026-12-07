@@ -76,7 +76,7 @@ def main():
         f"  • Ken French PIT lag={config.KEN_FRENCH_PUBLICATION_LAG_MONTHS}m "
         f"(asof {decision_asof} → factors through {through})"
     )
-    warn_stale_factors(factors, decision_asof)
+    warn_stale_factors(factors, decision_asof, today)
     stale_records = data_staleness_records(factors, macro, decision_asof, today)
     if stale_records and config.FAIL_ON_STALE_DATA:
         _refuse_stale_data(stale_records, decision_asof)

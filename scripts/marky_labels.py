@@ -8,7 +8,7 @@ Each weekly report still has that week's scorecard. This script reads every
 
 Status ordinals, taken from the first clause of the status cell:
 
-  working = 1, too early = 0, not working = -1, falsified = -2
+  working = 1, too early = 0, open = 0, not working = -1, falsified = -2
 
 "Not falsified" is a qualifier, not a falsified score. A slash keeps the first
 status, so "Not working / too early" is not working.
@@ -207,6 +207,8 @@ def status_ordinal(status_raw: str) -> int:
         return -2
     primary = text.split("/", 1)[0]
     primary = re.sub(r"\([^)]*\)", "", primary).strip()
+    if primary == "open" or primary.startswith("open "):
+        return 0
     if "not working" in primary:
         return -1
     if "too early" in primary:
@@ -238,15 +240,60 @@ def _header_map(cells: list[str]) -> dict[str, int]:
     return {_clean(cell).lower(): index for index, cell in enumerate(cells)}
 
 
+_NOTE_COLUMNS = frozenset({"reason", "result", "move vs entry"})
+
+
+def _thesis_column(headers: dict[str, int]) -> int | None:
+    if "#" in headers:
+        return headers["#"]
+    for name, index in headers.items():
+        if name.startswith("thesis"):
+            return index
+    return None
+
+
 def _is_scorecard_header(cells: list[str]) -> bool:
-    headers = set(_header_map(cells))
-    return "status" in headers and "reason" in headers and ("#" in headers or "thesis" in headers)
+    if not cells:
+        return False
+    headers = _header_map(cells)
+    if "status" not in headers:
+        return False
+    if _thesis_column(headers) is None:
+        return False
+    for name in headers:
+        if name in _NOTE_COLUMNS or name in {"#", "status"}:
+            continue
+        if name.startswith("thesis"):
+            continue
+        raise ValueError(f"unknown scorecard column: {name!r} in {cells!r}")
+    return True
 
 
 def _cell(cells: list[str], index: int | None) -> str:
     if index is None or index >= len(cells):
         return ""
     return _clean(cells[index])
+
+
+def _scorecard_note(columns: dict[str, int], body: list[str]) -> str:
+    parts: list[str] = []
+    for name in ("reason", "result", "move vs entry"):
+        index = columns.get(name)
+        if index is None:
+            continue
+        text = _cell(body, index)
+        if text:
+            parts.append(text)
+    return " | ".join(parts)
+
+
+def _parse_thesis_cell(cell: str) -> tuple[str, str]:
+    match = _THESIS_CELL_RE.match(cell)
+    if match is not None:
+        return match.group(1), match.group(2).strip()
+    if _THESIS_ID_RE.fullmatch(cell):
+        return cell, ""
+    raise ValueError(f"thesis cell must start with an id: {cell!r}")
 
 
 def parse_scorecard_text(text: str, scored_on: date, source: str = "") -> list[StatusRow]:
@@ -262,10 +309,12 @@ def parse_scorecard_text(text: str, scored_on: date, source: str = "") -> list[S
             index += 1
             continue
         columns = _header_map(cells)
-        id_idx = columns.get("#", 0)
+        id_idx = _thesis_column(columns)
+        assert id_idx is not None
         status_idx = columns["status"]
-        reason_idx = columns["reason"]
-        thesis_idx = columns.get("thesis")
+        thesis_name_idx = columns.get("thesis")
+        if thesis_name_idx == id_idx:
+            thesis_name_idx = None
         index += 1
         while index < len(lines):
             body = _split_row(lines[index])
@@ -274,8 +323,9 @@ def parse_scorecard_text(text: str, scored_on: date, source: str = "") -> list[S
             index += 1
             if _is_separator(body):
                 continue
-            thesis_id = _cell(body, id_idx)
-            if not _THESIS_ID_RE.fullmatch(thesis_id):
+            try:
+                thesis_id, thesis_name = _parse_thesis_cell(_cell(body, id_idx))
+            except ValueError:
                 continue
             if thesis_id in seen:
                 raise ValueError(f"{where}: duplicate score for {thesis_id}")
@@ -283,14 +333,15 @@ def parse_scorecard_text(text: str, scored_on: date, source: str = "") -> list[S
             status_raw = _cell(body, status_idx)
             if not status_raw:
                 raise ValueError(f"{where}: {thesis_id} has an empty status")
+            named = _cell(body, thesis_name_idx) if thesis_name_idx is not None else ""
             rows.append(
                 StatusRow(
                     thesis_id=thesis_id,
                     scored_on=scored_on,
                     status_raw=status_raw,
                     status_ordinal=status_ordinal(status_raw),
-                    note=_cell(body, reason_idx),
-                    thesis_name=_cell(body, thesis_idx),
+                    note=_scorecard_note(columns, body),
+                    thesis_name=named or thesis_name,
                 )
             )
         # A report can have another scorecard later. Keep scanning.
@@ -317,7 +368,11 @@ def parse_scorecards(reports_dir: Path) -> list[StatusRow]:
     for path in paths:
         scored_on = _report_date(path)
         assert scored_on is not None
-        for row in parse_scorecard_text(path.read_text(encoding="utf-8"), scored_on, str(path)):
+        text = path.read_text(encoding="utf-8")
+        file_rows = parse_scorecard_text(text, scored_on, str(path))
+        if "scorecard" in text.lower() and not file_rows:
+            raise ValueError(f"{path}: scorecard section yielded zero rows")
+        for row in file_rows:
             key = (row.thesis_id, row.scored_on)
             if key in seen:
                 raise ValueError(f"duplicate score for {row.thesis_id} on {row.scored_on}")

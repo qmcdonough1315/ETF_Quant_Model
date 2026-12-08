@@ -1,19 +1,31 @@
 thesis_id,scored_on,status_raw,status_ordinal,note
-T1,2026-11-22,Not working (not falsified),-1,NAND warning and AI rout. Fundamental test is 17 Dec
-T2,2026-11-22,Too early,0,Asia has not traded since. US SOX −10.7% on 20 Nov points to a weak Monday
-T3,2026-11-22,Not working,-1,Longs slightly underperformed. LITE is now an MRVL merger proxy (missed last week)
-T4,2026-11-22,Not working (not falsified),-1,Erste downgrade on 2027 orders; no new cancellations reported
-T5,2026-11-22,Working (relative),1,Incumbents beat CRWV by 5–7 pts; absolute losses
-T6,2026-11-22,Not working / too early,-1,One risk-off day. Cliff is 27 Nov; falsifier watch
-T7,2026-11-22,Working,1,Dispersion widened. IG OAS below the 1.20% falsifier
-T8,2026-11-22,Working,1,Flight to quality. 10Y well below the 5.31% falsifier
-T1,2026-11-29,Not working (not falsified),-1,Recovered half the drawdown. DRAM contract slope flattening is a yellow flag [24]. Test is 17 Dec
-T2,2026-11-29,Working,1,Strongest rebound in the chain. No CCL lead-time relief reported [1]
-T3,2026-11-29,Not working,-1,COHR and AXTI moved together. LITE dragged by a wider deal spread
-T4,2026-11-29,Not working (not falsified),-1,+5.1% this week; no new cancellations [1]
-T5,2026-11-29,Not working (relative),-1,"CRWV's short-covering bounce erased the gap, even as its bonds fell [17]. TCEQ resumption weakens the moratorium leg [1]"
-T6,2026-11-29,Working,1,~11-pt spread. The cliff moved to 27 Jan [1][28]; thesis rolls to that date
-T7,2026-11-29,Working,1,Clear dispersion. IG OAS still below the 1.20% falsifier [4]
-T8,2026-11-29,Working,1,Flat this week; well inside the 5.31% falsifier [3]
-T9,2026-11-29,Not working (not falsified),-1,Hot GDP/PCE lifted the front end. Falsifier is +55bp
-T10,2026-11-29,Too early,0,MU ahead by ~1 pt. SNDK falsifier is +10 pts
+T1,2026-11-22,Not working (not falsified),-1,NAND warning and AI rout. Fundamental test is 17 Dec | MU −13.9% ($690.44→$594.51); SK hynix 0.0% (entry was already the 20 Nov close)
+T2,2026-11-22,Too early,0,"Asia has not traded since. US SOX −10.7% on 20 Nov points to a weak Monday | Ibiden, Unimicron, Kinsus 0.0% (no session since entry)"
+T3,2026-11-22,Not working,-1,"Longs slightly underperformed. LITE is now an MRVL merger proxy (missed last week) | LITE −13.9%, COHR −12.9%, AXTI −12.3%"
+T4,2026-11-22,Not working (not falsified),-1,Erste downgrade on 2027 orders; no new cancellations reported | GEV −7.5% ($756.28→$699.33); ENR −2.3% (€121.14 intraday→€118.32)
+T5,2026-11-22,Working (relative),1,"Incumbents beat CRWV by 5–7 pts; absolute losses | EQIX −4.9%, DLR −6.6% vs CRWV −12.0%"
+T6,2026-11-22,Not working / too early,-1,"One risk-off day. Cliff is 27 Nov; falsifier watch | VNP −8.9% (C$31.79→C$28.96), UAMY −6.3% ($2.38→$2.23)"
+T7,2026-11-22,Working,1,"Dispersion widened. IG OAS below the 1.20% falsifier | LQD +0.6%, HYG −0.3%; ORCL CDS ~305→341.5bp; IG OAS 0.94% (19 Nov, no 20 Nov print yet)"
+T8,2026-11-22,Working,1,Flight to quality. 10Y well below the 5.31% falsifier | IEF +0.9% ($90.82→$91.65); 10Y 5.04%→4.92%
+T1,2026-11-29,Not working (not falsified),-1,"Recovered half the drawdown. DRAM contract slope flattening is a yellow flag [24]. Test is 17 Dec | MU −6.3% ($690.44→$646.95); SK hynix −0.3% (₩1,113,000→₩1,110,000)"
+T2,2026-11-29,Working,1,"Strongest rebound in the chain. No CCL lead-time relief reported [1] | Ibiden +9.6%, Unimicron +20.3%, Kinsus +12.3%"
+T3,2026-11-29,Not working,-1,"COHR and AXTI moved together. LITE dragged by a wider deal spread | COHR +4.1%, AXTI +4.4%, LITE −3.8%"
+T4,2026-11-29,Not working (not falsified),-1,+5.1% this week; no new cancellations [1] | GEV −2.8% ($756.28→$735.31); ENR −1.6% (€121.14→€119.18)
+T5,2026-11-29,Not working (relative),-1,"CRWV's short-covering bounce erased the gap, even as its bonds fell [17]. TCEQ resumption weakens the moratorium leg [1] | EQIX −3.3%, DLR −3.9% vs CRWV −1.7%"
+T6,2026-11-29,Working,1,~11-pt spread. The cliff moved to 27 Jan [1][28]; thesis rolls to that date | VNP +6.1% (C$31.79→C$33.74) vs UAMY −5.0% ($2.38→$2.26)
+T7,2026-11-29,Working,1,"Clear dispersion. IG OAS still below the 1.20% falsifier [4] | LQD +0.9%, HYG +0.1%; ORCL CDS ~305→356bp; AA prints 8–13bp tighter, ORCL 12–33bp wider; IG OAS 0.99%"
+T8,2026-11-29,Working,1,Flat this week; well inside the 5.31% falsifier [3] | IEF +0.9% ($90.82→$91.66); 10Y 5.04%→4.94%
+T9,2026-11-29,Not working (not falsified),-1,"Hot GDP/PCE lifted the front end. Falsifier is +55bp | 2s30s +68→+64bp; 2Y +6bp, 30Y +2bp; SHY 0.0%, TLT −0.2%"
+T10,2026-11-29,Too early,0,MU ahead by ~1 pt. SNDK falsifier is +10 pts | MU +8.8% vs SNDK +7.7% ($79.24→$85.36)
+T1,2026-12-06,working (test 17 Dec),1,MU +5.3% and SK hynix +12.6% vs entry. KB/TrendForce data tightened [1]
+T2,2026-12-06,working (valuation now a risk),1,"Ibiden +29.5%, Unimicron +46.7%, Kinsus +22.8%"
+T3,2026-12-06,working (flipped from not working),1,"LITE +8.0%, COHR +13.7% vs AXTI +5.3%"
+T4,2026-12-06,working (flipped),1,"GEV +3.8%, ENR +7.3%. GEV raised Q4 order guide [22]"
+T5,2026-12-06,not working (10 Dec test),-1,"EQIX −0.3%, DLR −2.6% vs CRWV +6.7%"
+T6,2026-12-06,working (rolls to 27 Jan),1,VNP +11.9% vs UAMY +0.4%
+T7,2026-12-06,working,1,"AA OAS 0.68%→0.66% while ORCL CDS ~305→385bp [5][13]. LQD +0.2%, HYG −0.2%"
+T8,2026-12-06,working (as a hedge; flat on price),1,"IEF +0.1% vs entry; 10Y 5.08% (3 Dec), well below 5.31%. +0.5% on Friday's −1.5% S&P day [2]"
+T9,2026-12-06,"not working, at the falsifier; close if 2s30s < +55bp",-1,2s30s +56bp vs +68bp entry; 1bp from the +55bp falsifier [3]
+T10,2026-12-06,not working,-1,MU +22.3% vs SNDK +29.3% since 20 Nov; SNDK leads by 7.0 pts (falsifier >10)
+T11,2026-12-06,working (early),1,Long basket +3.8% vs short basket −0.2%: +4.0 pts. ORCL CDS 385bp [13]
+T12,2026-12-06,"working, but watch the Pentagon waiver reports [24]",1,"LYC +6.6%, MP +10.8%. Dy FOB $326/kg, above $300 [1]"

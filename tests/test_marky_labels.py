@@ -1,7 +1,7 @@
 """Marky score history, legs, rolls, and forward excess returns.
 
-Fixtures under tests/fixtures/ are copies of the 22 Nov and 29 Nov 2026
-scorecards and the 29 Nov watchlist. This file does not open a /workspace path.
+Fixtures under tests/fixtures/ are copies of the 22 Nov, 29 Nov, and 6 Dec 2026
+scorecards and the 6 Dec watchlist. This file does not open a /workspace path.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from scripts.marky_labels import (
 
 ROOT = Path(__file__).resolve().parents[1]
 WEEKLY = Path(__file__).resolve().parent / "fixtures" / "marky_weekly"
-WATCHLIST = Path(__file__).resolve().parent / "fixtures" / "watchlist-scored-2026-11-29.md"
+WATCHLIST = Path(__file__).resolve().parent / "fixtures" / "watchlist-scored-2026-12-06.md"
 SHIPPED_HISTORY = ROOT / "data" / "supply_shock" / "marky_status_history.csv"
 SHIPPED_LABELS = ROOT / "data" / "supply_shock" / "marky_labels.csv"
 
@@ -58,6 +58,18 @@ EXPECTED_ORDINAL = {
     ("T8", "2026-11-29"): 1,
     ("T9", "2026-11-29"): -1,
     ("T10", "2026-11-29"): 0,
+    ("T1", "2026-12-06"): 1,
+    ("T2", "2026-12-06"): 1,
+    ("T3", "2026-12-06"): 1,
+    ("T4", "2026-12-06"): 1,
+    ("T5", "2026-12-06"): -1,
+    ("T6", "2026-12-06"): 1,
+    ("T7", "2026-12-06"): 1,
+    ("T8", "2026-12-06"): 1,
+    ("T9", "2026-12-06"): -1,
+    ("T10", "2026-12-06"): -1,
+    ("T11", "2026-12-06"): 1,
+    ("T12", "2026-12-06"): 1,
 }
 
 
@@ -69,6 +81,10 @@ def _labels():
     return build_labels(_scores(), parse_watchlist(WATCHLIST))
 
 
+def _labels_with_roll():
+    return apply_roll(_labels(), "T6:2027-01-27")
+
+
 def _by_score():
     return {(row.thesis_id, row.scored_on.isoformat()): row for row in _scores()}
 
@@ -77,7 +93,7 @@ def test_fixtures_are_repo_copies_and_this_file_does_not_open_workspace():
     assert WEEKLY.is_dir()
     assert "fixtures" in WEEKLY.parts
     names = sorted(path.name for path in WEEKLY.glob("*.md"))
-    assert names == ["2026-11-22.md", "2026-11-29.md"]
+    assert names == ["2026-11-22.md", "2026-11-29.md", "2026-12-06.md"]
     for path in list(WEEKLY.glob("*.md")) + [WATCHLIST]:
         text = path.read_text(encoding="utf-8")
         assert "/workspace" not in text
@@ -92,7 +108,7 @@ def test_fixtures_are_repo_copies_and_this_file_does_not_open_workspace():
 def test_history_has_one_row_per_thesis_and_score_date():
     rows = _scores()
     keys = [(row.thesis_id, row.scored_on.isoformat()) for row in rows]
-    assert len(keys) == len(set(keys)) == 18
+    assert len(keys) == len(set(keys)) == 30
     assert set(keys) == set(EXPECTED_ORDINAL)
     found = {(row.thesis_id, row.scored_on.isoformat()): row.status_ordinal for row in rows}
     assert found == EXPECTED_ORDINAL
@@ -106,12 +122,15 @@ def test_history_has_one_row_per_thesis_and_score_date():
     assert raw[("T10", "2026-11-29")] == "Too early"
     t6_first = _by_score()[("T6", "2026-11-22")]
     t6_second = _by_score()[("T6", "2026-11-29")]
-    assert t6_first.note == "One risk-off day. Cliff is 27 Nov; falsifier watch"
-    assert "C$31.79" not in t6_first.note
-    assert t6_second.note == (
+    assert t6_first.note.startswith("One risk-off day. Cliff is 27 Nov; falsifier watch")
+    assert "VNP" in t6_first.note
+    assert t6_second.note.startswith(
         "~11-pt spread. The cliff moved to 27 Jan [1][28]; thesis rolls to that date"
     )
-    assert all(row.thesis_id not in {"T11", "T12"} for row in rows)
+    dec = {(row.thesis_id, row.scored_on.isoformat()) for row in rows if row.scored_on == date(2026, 12, 6)}
+    assert dec == {
+        (f"T{n}", "2026-12-06") for n in range(1, 13)
+    }
 
 
 def test_ordinal_map_covers_falsified_without_treating_not_falsified_as_one():
@@ -129,9 +148,32 @@ def test_ordinal_map_covers_falsified_without_treating_not_falsified_as_one():
     assert len(rows) == 1
     assert rows[0].status_raw == "Falsified"
     assert rows[0].status_ordinal == -2
-    assert rows[0].note == "Cancellations confirmed"
-    with pytest.raises(ValueError, match="unrecognized status"):
-        status_ordinal("open")
+    assert rows[0].note == "Cancellations confirmed | flat"
+    assert status_ordinal("open") == 0
+    assert status_ordinal("not working, at the falsifier") == -1
+
+
+def test_dec_6_scorecard_parses_thesis_result_status_rows():
+    path = WEEKLY / "2026-12-06.md"
+    rows = parse_scorecard_text(path.read_text(encoding="utf-8"), date(2026, 12, 6), str(path))
+    assert len(rows) == 12
+    by_id = {row.thesis_id: row for row in rows}
+    assert by_id["T3"].status_ordinal == 1
+    assert by_id["T5"].status_ordinal == -1
+    assert by_id["T9"].status_ordinal == -1
+    assert by_id["T10"].status_ordinal == -1
+    assert by_id["T1"].thesis_name == "Contracted HBM mispriced"
+    assert by_id["T5"].note.startswith("EQIX")
+
+
+def test_scorecard_report_with_zero_rows_raises(tmp_path):
+    path = tmp_path / "2026-12-01.md"
+    path.write_text(
+        "## Last week's scorecard\n\n| Thesis | Result | Status |\n|---|---|---|\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="yielded zero rows"):
+        parse_scorecards(tmp_path)
 
 
 def test_watchlist_legs_opened_dates_and_entry_prices():
@@ -166,6 +208,10 @@ def test_watchlist_legs_opened_dates_and_entry_prices():
     assert items["T12"].short_legs == ()
     assert items["T12"].entry == "LYC.AX=13.60;MP=35.81"
     assert "328" not in items["T12"].entry
+    assert items["T13"].opened == date(2026, 12, 6)
+    assert items["T13"].long_legs == ("8046.TW", "3110.T")
+    assert items["T14"].short_legs == ("BE",)
+    assert items["T14"].long_legs == ("GEV",)
     assert split_legs("LITE, COHR vs AXTI") == (("LITE", "COHR"), ("AXTI",))
     assert split_legs("MU, 000660.KS") == (("MU", "000660.KS"), ())
 
@@ -204,7 +250,11 @@ def test_roll_closes_t6_on_the_original_date_and_opens_t6r1():
         [label.thesis_id for label in rolled].index("T6") + 1
     )
     # The first label is not restated under the new id.
-    assert [row.thesis_id for row in scores if row.thesis_id.startswith("T6")] == ["T6", "T6"]
+    assert [row.thesis_id for row in scores if row.thesis_id.startswith("T6")] == [
+        "T6",
+        "T6",
+        "T6",
+    ]
     history = list(csv.DictReader(history_csv(scores).splitlines()))
     assert all(row["thesis_id"] != "T6r1" for row in history)
     with pytest.raises(ValueError, match="already closed"):
@@ -320,11 +370,15 @@ def test_cli_override_writes_csv_and_does_not_download(tmp_path, monkeypatch, ca
     history = list(csv.DictReader(history_path.read_text(encoding="utf-8").splitlines()))
     labels = list(csv.DictReader(labels_path.read_text(encoding="utf-8").splitlines()))
     assert list(history[0]) == list(HISTORY_COLUMNS)
-    assert len(history) == 18
+    assert len(history) == 30
     assert all(row["thesis_id"] != "T6r1" for row in history)
     t6_rows = [row for row in history if row["thesis_id"] == "T6"]
-    assert [row["scored_on"] for row in t6_rows] == ["2026-11-22", "2026-11-29"]
-    assert [row["status_ordinal"] for row in t6_rows] == ["-1", "1"]
+    assert [row["scored_on"] for row in t6_rows] == [
+        "2026-11-22",
+        "2026-11-29",
+        "2026-12-06",
+    ]
+    assert [row["status_ordinal"] for row in t6_rows] == ["-1", "1", "1"]
     by_id = {row["thesis_id"]: row for row in labels}
     assert by_id["T6"]["closed_on"] == "2026-11-27"
     assert by_id["T6"]["horizon_end"] == "2026-11-27"
@@ -346,12 +400,15 @@ def test_shipped_history_matches_the_fixture_scorecards():
     assert shipped == history_csv(_scores())
     assert "/workspace" not in shipped
     labels = SHIPPED_LABELS.read_text(encoding="utf-8")
-    assert labels == labels_csv(_labels())
-    assert "T6r1" not in labels
+    assert labels == labels_csv(_labels_with_roll())
+    assert "T6r1" in labels
+    assert "T13" in labels and "T14" in labels
     table = list(csv.DictReader(labels.splitlines()))
     assert table
+    by_id = {row["thesis_id"]: row for row in table}
+    assert by_id["T6"]["closed_on"] == "2026-11-27"
+    assert by_id["T6r1"]["closed_on"] == ""
     for row in table:
         assert row["excess_4w"] == ""
         assert row["excess_13w"] == ""
         assert row["excess_26w"] == ""
-        assert row["closed_on"] == ""

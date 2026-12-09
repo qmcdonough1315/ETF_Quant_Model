@@ -2,7 +2,10 @@ name: Weekly Quant Model & Supabase Sync
 
 on:
   schedule:
-    # Runs at 13:00 UTC (9:00 AM EDT) every Sunday
+    # 13:00 UTC Sunday = 8:00 AM ET (EST) / 9:00 AM ET (EDT). Kept before
+    # Marky's Sunday report; do not change the cron without Quinn's OK.
+    # GitHub may queue the job for hours (Dec 6, 2026 started 21:00 UTC /
+    # 4:00 PM ET).
     - cron: '0 13 * * 0'
   workflow_dispatch: # Allows manual triggers anytime from GitHub Actions tab
 
@@ -20,10 +23,10 @@ jobs:
 
     steps:
     - name: Check out repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         # thetadata>=1.0 requires Python >=3.12 (older releases are yanked).
         python-version: '3.12'
@@ -125,7 +128,7 @@ jobs:
     # .env files, or option CSVs from data/option_iv_history/.
     - name: Upload realism and backtest summaries
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: weekly-realism-and-backtest-summaries
         retention-days: 30

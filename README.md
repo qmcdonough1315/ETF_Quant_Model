@@ -304,6 +304,7 @@ Environment variables the jobs and scripts read (never commit values):
 | `ALPACA_API_BASE_URL` | Optional. Defaults to `https://paper-api.alpaca.markets` |
 | `THETADATA_API_KEY` | ThetaData EOD ATM IV append |
 | `DATABENTO_API_KEY` | Databento OPRA EOD NBBO → ATM IV (`modules/databento_iv_bootstrap.py`) |
+| `ETF_IV_HISTORY_DIR` | Optional override for Databento / IV bootstrap CSV directory. When unset, uses `/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history` if that directory exists, else repo-relative `data/option_iv_history` |
 | `FRED_API_KEY` | ALFRED vintages for CPI, M2, and industrial production in backtests; DTB3 for ATM IV when the IV refresh or Databento bootstrap runs. Missing key keeps those IVs at r=0 and q=0 |
 
 ```bash

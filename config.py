@@ -606,6 +606,15 @@ BOND_TREASURY_TR_SERIES = None
 BOND_CORPORATE_TR_SERIES = "BAMLCC0A0CMTRIV"
 BOND_TERM_YIELD_SERIES = "DGS10"
 BOND_TERM_DURATION = 8.0
+# Long-history DEF proxy (Moody's BAA − 10y). Off by default: live DEF stays
+# the ICE BofA corporate total-return spread. When True, fetch_bond_factors
+# also builds DEF_PROXY = -DEF_PROXY_DURATION × Δ(DBAA − DGS10) for research
+# walk-forward comparison only. Do not flip this on for live scoring or publish.
+USE_DEF_YIELD_PROXY = False
+BOND_DEF_BAA_SERIES = "DBAA"
+# Assumption: duration scale for the BAA−DGS10 credit-spread proxy (same order
+# as BOND_TERM_DURATION). Not calibrated; research comparison only.
+DEF_PROXY_DURATION = 8.0
 # Monthly 3-month bill, percent. Used only when the caller does not pass
 # Ken French RF. Not an ETF, and not in ETF_POPULATION.
 BOND_RF_SERIES = "TB3MS"

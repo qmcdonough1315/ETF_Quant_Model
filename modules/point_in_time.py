@@ -457,12 +457,31 @@ def warn_incomplete_survivorship(history: pd.DataFrame | None = None) -> bool:
     return True
 
 
+def _ticker_renames() -> dict[str, tuple[str, pd.Timestamp]]:
+    """Live ticker → (legacy ticker, first session under the live symbol)."""
+    raw = getattr(config, "ETF_TICKER_RENAMES", {}) or {}
+    out: dict[str, tuple[str, pd.Timestamp]] = {}
+    for live, payload in raw.items():
+        legacy, rename_on = payload
+        live_key = str(live).strip().upper()
+        legacy_key = str(legacy).strip().upper()
+        if not live_key or not legacy_key:
+            continue
+        out[live_key] = (legacy_key, pd.Timestamp(rename_on).normalize())
+    return out
+
+
 def category_for_ticker(ticker: str) -> str:
     """Sleeve label from ETF_CATEGORIES, else the delisted-file category, else Other."""
     key = str(ticker).strip().upper()
     known = config.ETF_CATEGORY_BY_TICKER.get(key)
     if known:
         return known
+    for live, (legacy, _rename_on) in _ticker_renames().items():
+        if key == legacy:
+            mapped = config.ETF_CATEGORY_BY_TICKER.get(live)
+            if mapped:
+                return mapped
     events = load_delist_events()
     match = events.loc[events["ticker"] == key, "category"]
     if len(match):
@@ -476,13 +495,16 @@ def backtest_tickers(explicit: list[str] | None = None) -> list[str]:
     """Default walk-forward universe: live names plus the delisted seed.
 
     An explicit list (smoke mode, a caller-supplied universe) is used as given.
+    Pre-rename tickers from ``config.ETF_TICKER_RENAMES`` are included so
+    stitched price columns remain available to point-in-time lookups.
     """
     if explicit is not None:
         return [str(ticker).strip().upper() for ticker in explicit if str(ticker).strip()]
     seen: set[str] = set()
     out: list[str] = []
     extra = load_delist_events()["ticker"].tolist() if DEFAULT_DELISTED_UNIVERSE.exists() else []
-    for ticker in list(config.ETF_POPULATION) + extra:
+    rename_legacy = [legacy for legacy, _ in _ticker_renames().values()]
+    for ticker in list(config.ETF_POPULATION) + extra + rename_legacy:
         key = str(ticker).strip().upper()
         if not key or key in seen:
             continue
@@ -522,6 +544,57 @@ def _index_months(index: pd.Index) -> pd.PeriodIndex:
     if isinstance(stamps, pd.DatetimeIndex) and stamps.tz is not None:
         stamps = stamps.tz_convert("UTC").tz_localize(None)
     return stamps.to_period("M")
+
+
+def apply_ticker_renames_to_prices(prices: pd.DataFrame) -> pd.DataFrame:
+    """Split a renamed fund's closes across the legacy and live tickers.
+
+    Yahoo typically keeps the full history under the successor symbol and
+    drops the predecessor. Point-in-time code still asks for the legacy ticker
+    before the rename, so this copies successor closes into the predecessor
+    column for months strictly before the rename month and keeps successor
+    closes from the rename month onward.
+    """
+    if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
+        return prices
+    renames = _ticker_renames()
+    if not renames:
+        return prices.copy()
+
+    out = prices.copy()
+    # Normalize column labels so "rsps" / "RSPS" resolve the same way.
+    col_map = {str(col).strip().upper(): col for col in out.columns}
+    months = _index_months(out.index)
+
+    for live, (legacy, rename_on) in renames.items():
+        live_col = col_map.get(live)
+        legacy_col = col_map.get(legacy)
+        source = None
+        if live_col is not None and out[live_col].notna().any():
+            source = out[live_col]
+        elif legacy_col is not None and out[legacy_col].notna().any():
+            source = out[legacy_col]
+        if source is None:
+            continue
+
+        rename_month = pd.Timestamp(rename_on).to_period("M")
+        before = months < rename_month
+        on_or_after = months >= rename_month
+
+        if legacy_col is None:
+            out[legacy] = float("nan")
+            legacy_col = legacy
+            col_map[legacy] = legacy
+        if live_col is None:
+            out[live] = float("nan")
+            live_col = live
+            col_map[live] = live
+
+        legacy_vals = source.where(before)
+        live_vals = source.where(on_or_after)
+        out[legacy_col] = legacy_vals
+        out[live_col] = live_vals
+    return out
 
 
 def apply_delist_to_prices(
@@ -617,7 +690,21 @@ def universe_asof(
     cutoff = (asof - pd.DateOffset(months=int(min_listed_months))).normalize()
     listed = frame["inception_date"].notna() & (frame["inception_date"] <= cutoff)
     alive = frame["delist_date"].isna() | (frame["delist_date"] > asof)
-    return frame.loc[listed & alive, "ticker"].sort_values().tolist()
+    tickers = frame.loc[listed & alive, "ticker"].tolist()
+    # Point-in-time symbol for renamed survivors: legacy before the first
+    # session under the live ticker, live symbol from that session onward.
+    renamed = _ticker_renames()
+    if renamed:
+        mapped: list[str] = []
+        for ticker in tickers:
+            key = str(ticker).strip().upper()
+            if key in renamed:
+                legacy, rename_on = renamed[key]
+                mapped.append(legacy if asof < rename_on else key)
+            else:
+                mapped.append(key)
+        tickers = mapped
+    return sorted(tickers)
 
 
 _WARNED_VINTAGE_GAPS: set[str] = set()

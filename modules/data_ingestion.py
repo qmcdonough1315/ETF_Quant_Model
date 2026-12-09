@@ -16,6 +16,7 @@ import config
 from modules.point_in_time import (
     apply_delist_to_prices,
     apply_delist_to_returns,
+    apply_ticker_renames_to_prices,
     live_decision_asof,
 )
 
@@ -77,7 +78,10 @@ def fetch_etf_returns(tickers: list, start_date: str = "1996-01-01") -> pd.DataF
         prices = prices.to_frame()
     # End a closed fund in its delist month, using liquidation NAV when the file has one.
     prices = apply_delist_to_prices(prices)
+    # pct_change on the continuous successor series first, then split across the
+    # rename month so the boundary return is not lost to NaN/NaN.
     monthly_returns = prices.dropna(how='all', axis=1).pct_change().dropna(how='all')
+    monthly_returns = apply_ticker_renames_to_prices(monthly_returns)
     monthly_returns.index = pd.to_datetime(monthly_returns.index).to_period('M')
     return apply_delist_to_returns(_drop_unfinished_calendar_month(monthly_returns))
 

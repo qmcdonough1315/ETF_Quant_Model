@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import config
+from modules.backtest_tax import identical_set
 from modules.data_ingestion import fetch_etf_returns
 from modules.point_in_time import (
     DEFAULT_DELISTED_UNIVERSE,
@@ -17,6 +18,8 @@ from modules.point_in_time import (
     _HISTORY_CACHE,
     apply_delist_to_prices,
     apply_delist_to_returns,
+    apply_ticker_renames_to_prices,
+    backtest_tickers,
     category_for_ticker,
     load_delist_events,
     load_etf_universe_history,
@@ -339,6 +342,49 @@ def test_returns_end_at_delist_month_and_use_liquidation_value():
     assert ended.loc[pd.Timestamp("2022-06-30"), "DEAD"] == pytest.approx(-0.03)
     assert pd.isna(ended.loc[pd.Timestamp("2022-07-31"), "DEAD"])
     assert ended.loc[pd.Timestamp("2022-07-31"), "LIVE"] == pytest.approx(0.01)
+
+
+def test_rhs_not_in_live_universe_but_joined_history_resolves():
+    """RHS→RSPS rename: live book is RSPS; PIT before 2023-06-07 still sees RHS."""
+    assert "RHS" not in config.ETF_POPULATION
+    assert "RSPS" in config.ETF_POPULATION
+    assert "RHS" not in config.ETF_CATEGORY_BY_TICKER
+    assert config.ETF_CATEGORY_BY_TICKER["RSPS"] == "Consumer Staples"
+    assert category_for_ticker("RSPS") == "Consumer Staples"
+    assert category_for_ticker("RHS") == "Consumer Staples"
+    # Wash-sale helper still resolves for both symbols (category peers / identity).
+    assert "RSPS" in identical_set("RSPS")
+    assert "RHS" in identical_set("RHS")
+
+    hist = load_etf_universe_history()
+    rsps = hist.loc[hist["ticker"] == "RSPS"].iloc[0]
+    assert rsps["inception_date"] == pd.Timestamp("2006-11-07")
+    assert pd.isna(rsps["delist_date"])
+    raw = pd.read_csv(DEFAULT_UNIVERSE_HISTORY)
+    note = str(raw.loc[raw["ticker"].str.upper() == "RSPS", "note"].iloc[0])
+    assert "renamed from RHS 2023-06" in note
+
+    assert "RHS" in universe_asof("2020-01-31")
+    assert "RSPS" not in universe_asof("2020-01-31")
+    assert "RHS" in universe_asof("2023-06-06")
+    assert "RSPS" not in universe_asof("2023-06-06")
+    assert "RSPS" in universe_asof("2023-06-07")
+    assert "RHS" not in universe_asof("2023-06-07")
+    assert "RHS" in backtest_tickers()
+    assert "RSPS" in backtest_tickers()
+
+
+def test_apply_ticker_renames_splits_closes_at_rename_month():
+    idx = pd.to_datetime(["2023-04-01", "2023-05-01", "2023-06-01", "2023-07-01"])
+    # Yahoo-style successor series that still carries pre-rename history.
+    prices = pd.DataFrame({"RSPS": [10.0, 11.0, 12.0, 13.0]}, index=idx)
+    stitched = apply_ticker_renames_to_prices(prices)
+    assert stitched.loc[pd.Timestamp("2023-04-01"), "RHS"] == pytest.approx(10.0)
+    assert stitched.loc[pd.Timestamp("2023-05-01"), "RHS"] == pytest.approx(11.0)
+    assert pd.isna(stitched.loc[pd.Timestamp("2023-06-01"), "RHS"])
+    assert pd.isna(stitched.loc[pd.Timestamp("2023-04-01"), "RSPS"])
+    assert stitched.loc[pd.Timestamp("2023-06-01"), "RSPS"] == pytest.approx(12.0)
+    assert stitched.loc[pd.Timestamp("2023-07-01"), "RSPS"] == pytest.approx(13.0)
 
 
 def test_fetch_etf_returns_stops_at_delist_and_uses_liquidation(monkeypatch):

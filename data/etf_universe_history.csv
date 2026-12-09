@@ -1,4 +1,4 @@
-ticker,inception_date,delist_date
+ticker,inception_date,delist_date,note
 AGG,2003-09-29,
 AIQ,2018-05-16,
 AIRR,2014-03-11,
@@ -187,12 +187,12 @@ RDVY,2014-01-07,
 REMX,2010-10-28,
 REZ,2007-05-04,
 RFV,2006-03-07,
-RHS,2006-11-07,
 RNIN,2025-05-16,
 RPG,2006-03-07,
 RPV,2006-03-07,
 RSP,2003-05-01,
 RSPD,2006-11-07,
+RSPS,2006-11-07,,renamed from RHS 2023-06
 RWJ,2008-02-22,
 RWL,2008-03-07,
 RWR,2001-08-27,

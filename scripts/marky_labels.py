@@ -19,10 +19,15 @@ and slashes separate names. Only priceable symbols are stored as legs. The
 raw instrument cell is kept beside them.
 
 Forward excess return versus VOO is the equal-weight long return, minus the
-equal-weight short return when the thesis has shorts, minus VOO. The clock
-starts at the first close strictly after the thesis was opened. The 4, 13, and
-26 week marks are that session plus that many weeks. A cell is blank when that
-date is after ``--as-of``, or when no close has printed on or after it yet.
+equal-weight short return when the thesis has shorts, minus VOO. Non-US legs
+are converted to USD via yfinance FX pairs (``JPYUSD=X`` and the like) unless
+``--local-currency`` is set. When any declared leg has no price at a horizon,
+that excess cell stays blank and ``partial`` is set instead of averaging the
+rest. Instrument cells that mention bonds or senior debt keep only ETF bond
+proxies as legs; dropped names land in ``unpriced_legs``. The clock starts at
+the first close strictly after the thesis was opened. The 4, 13, and 26 week
+marks are that session plus that many weeks. A cell is blank when that date is
+after ``--as-of``, or when no close has printed on or after it yet.
 
 ``--roll T6:2027-01-27`` closes T6 on its original horizon and opens T6r1 with
 the same entry and the new horizon. Score history stays on T6. It is not copied
@@ -80,16 +85,32 @@ LABEL_COLUMNS = (
     "instruments",
     "long_legs",
     "short_legs",
+    "unpriced_legs",
     "entry",
     "entry_session",
     "excess_4w",
     "excess_13w",
     "excess_26w",
+    "partial",
 )
 
 # Weeks from the entry session. Blank until that many weeks have elapsed.
 HORIZONS = (("excess_4w", 4), ("excess_13w", 13), ("excess_26w", 26))
 BENCHMARK = "VOO"
+
+# Yahoo equity suffixes → local currency. No suffix means USD.
+_SUFFIX_CURRENCY = (
+    (".TW", "TWD"),
+    (".KS", "KRW"),
+    (".TO", "CAD"),
+    (".AX", "AUD"),
+    (".DE", "EUR"),
+    (".T", "JPY"),
+)
+
+# Bond / senior instrument cells keep only these ETF proxies as priceable legs.
+BOND_ETF_PROXIES = frozenset({"LQD", "HYG", "IEF", "TLT", "SHY"})
+_BOND_INSTRUMENT_RE = re.compile(r"\b(bonds|senior)\b", re.IGNORECASE)
 
 # A date a couple of weeks before the open is still "this" year (the cliff
 # can pass between the open and the next score). Anything earlier is next year.
@@ -180,6 +201,7 @@ class WatchItem:
     long_legs: tuple[str, ...]
     short_legs: tuple[str, ...]
     entry: str
+    unpriced_legs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,6 +219,8 @@ class Label:
     excess_4w: float | None = None
     excess_13w: float | None = None
     excess_26w: float | None = None
+    unpriced_legs: tuple[str, ...] = ()
+    partial: bool = False
 
 
 def status_ordinal(status_raw: str) -> int:
@@ -394,7 +418,17 @@ def split_legs(instruments: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
     Semicolons separate pairs. ``vs`` splits a pair into long and short.
     Commas and slashes split names on one side. Parenthetical notes are dropped.
+    Bond / senior cells keep only ``BOND_ETF_PROXIES``; use ``split_legs_with_unpriced``
+    when the dropped names are needed.
     """
+    longs, shorts, _unpriced = split_legs_with_unpriced(instruments)
+    return longs, shorts
+
+
+def split_legs_with_unpriced(
+    instruments: str,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Like ``split_legs``, plus names dropped by the bond-proxy rule."""
     text = re.sub(r"\([^)]*\)", " ", instruments)
     longs: list[str] = []
     shorts: list[str] = []
@@ -409,7 +443,24 @@ def split_legs(instruments: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
             longs.extend(_tickers(sides[0]))
             for side in sides[1:]:
                 shorts.extend(_tickers(side))
-    return tuple(_unique(longs)), tuple(_unique(shorts))
+    longs_u = _unique(longs)
+    shorts_u = _unique(shorts)
+    if not _BOND_INSTRUMENT_RE.search(instruments):
+        return tuple(longs_u), tuple(shorts_u), ()
+    kept_long: list[str] = []
+    kept_short: list[str] = []
+    dropped: list[str] = []
+    for ticker in longs_u:
+        if ticker in BOND_ETF_PROXIES:
+            kept_long.append(ticker)
+        else:
+            dropped.append(ticker)
+    for ticker in shorts_u:
+        if ticker in BOND_ETF_PROXIES:
+            kept_short.append(ticker)
+        else:
+            dropped.append(ticker)
+    return tuple(kept_long), tuple(kept_short), tuple(_unique(dropped))
 
 
 def _tickers(chunk: str) -> list[str]:
@@ -432,6 +483,34 @@ def _unique(items: list[str]) -> list[str]:
             seen.add(item)
             ordered.append(item)
     return ordered
+
+
+def currency_for_ticker(ticker: str) -> str:
+    """Local currency from a Yahoo equity suffix; bare tickers are USD."""
+    upper = ticker.upper()
+    for suffix, currency in _SUFFIX_CURRENCY:
+        if upper.endswith(suffix):
+            return currency
+    return "USD"
+
+
+def fx_pair(currency: str) -> str | None:
+    """yfinance FX ticker that converts one unit of ``currency`` into USD."""
+    if currency == "USD":
+        return None
+    return f"{currency}USD=X"
+
+
+def fetch_fx_closes(currencies: list[str], start: str) -> pd.DataFrame:
+    """Download FX closes for the given ISO currencies.
+
+    Separate from ``credit_confirm_report.fetch_prices`` so that helper's
+    signature stays unchanged; this still uses the same downloader under the hood.
+    """
+    pairs = [pair for currency in _unique(list(currencies)) if (pair := fx_pair(currency))]
+    if not pairs:
+        return pd.DataFrame()
+    return fetch_closes(pairs, start)
 
 
 def _canonical_ticker(name: str, legs: set[str]) -> str | None:
@@ -529,7 +608,7 @@ def parse_watchlist_text(text: str, source: str = "") -> list[WatchItem]:
                 raise ValueError(f"{where}: duplicate thesis {thesis_id}")
             seen.add(thesis_id)
             instruments = _cell(body, instrument_idx)
-            longs, shorts = split_legs(instruments)
+            longs, shorts, unpriced = split_legs_with_unpriced(instruments)
             entry_context = _cell(body, entry_idx)
             items.append(
                 WatchItem(
@@ -541,6 +620,7 @@ def parse_watchlist_text(text: str, source: str = "") -> list[WatchItem]:
                     long_legs=longs,
                     short_legs=shorts,
                     entry=parse_entry_prices(entry_context, longs + shorts),
+                    unpriced_legs=unpriced,
                 )
             )
         break
@@ -588,6 +668,7 @@ def build_labels(scores: list[StatusRow], items: list[WatchItem]) -> list[Label]
                 long_legs=item.long_legs,
                 short_legs=item.short_legs,
                 entry=item.entry,
+                unpriced_legs=item.unpriced_legs,
             )
         )
     return labels
@@ -651,6 +732,8 @@ def apply_roll(labels: list[Label], spec: str) -> list[Label]:
             excess_4w=label.excess_4w,
             excess_13w=label.excess_13w,
             excess_26w=label.excess_26w,
+            unpriced_legs=label.unpriced_legs,
+            partial=label.partial,
         )
         updated.append(closed)
         updated.append(child)
@@ -700,12 +783,32 @@ def _close_on_or_after(
     return None
 
 
+def _fx_on_day(prices: pd.DataFrame, currency: str, day: date, as_of: date) -> float | None:
+    pair = fx_pair(currency)
+    if pair is None:
+        return 1.0
+    series = _series(prices, pair)
+    if series is None:
+        return None
+    # Prefer the same calendar day as the equity close; else the next print.
+    for stamp, value in series.items():
+        stamp_day = pd.Timestamp(stamp).date()
+        if stamp_day < day or stamp_day > as_of:
+            continue
+        rate = float(value)
+        if math.isfinite(rate) and rate > 0:
+            return rate
+    return None
+
+
 def _leg_return(
     prices: pd.DataFrame,
     ticker: str,
     opened: date,
     horizon: date,
     as_of: date,
+    *,
+    local_currency: bool = False,
 ) -> float | None:
     series = _series(prices, ticker)
     if series is None:
@@ -714,7 +817,18 @@ def _leg_return(
     exit_ = _close_on_or_after(series, horizon, as_of)
     if entry is None or exit_ is None or exit_[0] < entry[0]:
         return None
-    return exit_[1] / entry[1] - 1.0
+    entry_px = entry[1]
+    exit_px = exit_[1]
+    if not local_currency:
+        currency = currency_for_ticker(ticker)
+        if currency != "USD":
+            entry_fx = _fx_on_day(prices, currency, entry[0], as_of)
+            exit_fx = _fx_on_day(prices, currency, exit_[0], as_of)
+            if entry_fx is None or exit_fx is None:
+                return None
+            entry_px *= entry_fx
+            exit_px *= exit_fx
+    return exit_px / entry_px - 1.0
 
 
 def entry_session(label: Label, prices: pd.DataFrame, as_of: date) -> date | None:
@@ -742,51 +856,102 @@ def excess_return(
     prices: pd.DataFrame,
     as_of: date,
     weeks: int,
-) -> float | None:
-    """Basket return minus VOO. None when the week-count has not elapsed."""
+    *,
+    local_currency: bool = False,
+) -> tuple[float | None, bool]:
+    """Basket return minus VOO.
+
+    Returns ``(excess, partial)``. ``partial`` is true when any declared leg
+    has no price at the horizon; excess is then left blank instead of averaging
+    the remaining legs. Excess is also None when the week-count has not elapsed.
+    """
     if label.opened is None:
-        return None
+        return None, False
     start = entry_session(label, prices, as_of)
     if start is None:
-        return None
+        return None, False
     horizon = start + timedelta(weeks=weeks)
     if as_of < horizon:
-        return None
-    long_returns = [
-        result
-        for ticker in label.long_legs
-        if (result := _leg_return(prices, ticker, label.opened, horizon, as_of)) is not None
-    ]
-    if not long_returns:
-        return None
+        return None, False
+    if not label.long_legs:
+        return None, False
+
+    def _side_returns(tickers: tuple[str, ...]) -> tuple[list[float] | None, bool]:
+        values: list[float] = []
+        missing = False
+        for ticker in tickers:
+            result = _leg_return(
+                prices,
+                ticker,
+                label.opened,
+                horizon,
+                as_of,
+                local_currency=local_currency,
+            )
+            if result is None:
+                missing = True
+            else:
+                values.append(result)
+        if missing:
+            return None, True
+        if not values:
+            return None, False
+        return values, False
+
+    long_returns, long_partial = _side_returns(label.long_legs)
+    if long_partial:
+        return None, True
+    if long_returns is None:
+        return None, False
     basket = sum(long_returns) / len(long_returns)
     if label.short_legs:
-        short_returns = [
-            result
-            for ticker in label.short_legs
-            if (result := _leg_return(prices, ticker, label.opened, horizon, as_of))
-            is not None
-        ]
-        if not short_returns:
-            return None
+        short_returns, short_partial = _side_returns(label.short_legs)
+        if short_partial:
+            return None, True
+        if short_returns is None:
+            return None, False
         basket -= sum(short_returns) / len(short_returns)
-    voo = _leg_return(prices, BENCHMARK, label.opened, horizon, as_of)
+    voo = _leg_return(
+        prices,
+        BENCHMARK,
+        label.opened,
+        horizon,
+        as_of,
+        local_currency=local_currency,
+    )
     if voo is None:
-        return None
-    return basket - voo
+        return None, False
+    return basket - voo, False
 
 
-def attach_returns(labels: list[Label], prices: pd.DataFrame, as_of: date) -> list[Label]:
+def attach_returns(
+    labels: list[Label],
+    prices: pd.DataFrame,
+    as_of: date,
+    *,
+    local_currency: bool = False,
+) -> list[Label]:
     frame = _prepare_prices(prices)
     if frame.empty:
         return list(labels)
     attached: list[Label] = []
     for label in labels:
-        values = {
-            name: excess_return(label, frame, as_of, weeks) for name, weeks in HORIZONS
-        }
+        values: dict[str, float | None] = {}
+        partial = False
+        for name, weeks in HORIZONS:
+            excess, was_partial = excess_return(
+                label, frame, as_of, weeks, local_currency=local_currency
+            )
+            values[name] = excess
+            if was_partial:
+                partial = True
         attached.append(
-            replace(label, entry_session=entry_session(label, frame, as_of), **values)
+            replace(
+                label,
+                entry_session=entry_session(label, frame, as_of),
+                partial=partial,
+                **values,
+            )
         )
     return attached
 
@@ -800,6 +965,17 @@ def price_tickers(labels: list[Label]) -> list[str]:
     if BENCHMARK not in ordered:
         ordered.append(BENCHMARK)
     return ordered
+
+
+def fx_currencies(labels: list[Label]) -> list[str]:
+    """Non-USD currencies needed to convert label legs into USD."""
+    found: list[str] = []
+    for label in labels:
+        for ticker in label.long_legs + label.short_legs:
+            currency = currency_for_ticker(ticker)
+            if currency != "USD" and currency not in found:
+                found.append(currency)
+    return found
 
 
 def _iso(value: date | None) -> str:
@@ -844,11 +1020,13 @@ def labels_csv(labels: list[Label]) -> str:
                 "instruments": label.instruments,
                 "long_legs": ";".join(label.long_legs),
                 "short_legs": ";".join(label.short_legs),
+                "unpriced_legs": ";".join(label.unpriced_legs),
                 "entry": label.entry,
                 "entry_session": _iso(label.entry_session),
                 "excess_4w": _excess(label.excess_4w),
                 "excess_13w": _excess(label.excess_13w),
                 "excess_26w": _excess(label.excess_26w),
+                "partial": "true" if label.partial else "",
             }
         )
     return buffer.getvalue()
@@ -903,6 +1081,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not download yfinance closes. Excess returns are left blank",
     )
+    parser.add_argument(
+        "--local-currency",
+        action="store_true",
+        help="Keep leg returns in local currency (skip FX conversion to USD)",
+    )
     return parser
 
 
@@ -918,7 +1101,16 @@ def main(argv: list[str] | None = None) -> None:
         opened = [item.opened for item in items if item.opened is not None]
         start = min(opened).isoformat() if opened else args.as_of.isoformat()
         prices = fetch_closes(price_tickers(labels), start)
-        labels = attach_returns(labels, prices, args.as_of)
+        if not args.local_currency:
+            fx = fetch_fx_closes(fx_currencies(labels), start)
+            if not fx.empty:
+                if prices.empty:
+                    prices = fx
+                else:
+                    prices = prices.join(fx, how="outer")
+        labels = attach_returns(
+            labels, prices, args.as_of, local_currency=args.local_currency
+        )
     history_text = history_csv(scores)
     labels_text = labels_csv(labels)
     _write(args.output, history_text)

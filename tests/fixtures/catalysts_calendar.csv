@@ -1,22 +1,22 @@
-catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path
-ga,1,statutory_regulatory,Original Ga deadline,2026-11-27,2026-11-01,superseded,ga:2,0,,REMX,Gallium,tests/fixtures/catalysts_calendar.csv
-ga,2,statutory_regulatory,Extended Ga deadline,2027-01-27,2026-11-24,active,,1,3,REMX,Gallium,tests/fixtures/catalysts_calendar.csv
-chain,1,statutory_regulatory,Chain v1,2026-12-01,2026-10-01,superseded,chain:2,0,,GRID,A,tests/fixtures/catalysts_calendar.csv
-chain,2,statutory_regulatory,Chain v2,2027-02-01,2026-11-10,superseded,chain:3,1,5,GRID,A,tests/fixtures/catalysts_calendar.csv
-chain,3,statutory_regulatory,Chain v3,2027-04-01,2026-11-20,active,,2,,GRID,A,tests/fixtures/catalysts_calendar.csv
-lag,1,corporate_macro,Lagged lower version still marked active,2026-12-20,2026-10-01,active,,0,,SMH,MU,tests/fixtures/catalysts_calendar.csv
-lag,2,corporate_macro,Lagged higher version,2027-06-01,2026-11-24,active,,1,,SMH,MU,tests/fixtures/catalysts_calendar.csv
-rename,1,statutory_regulatory,Old id,2026-12-01,2026-10-01,superseded,renamed:1,0,,XLU,FERC,tests/fixtures/catalysts_calendar.csv
-renamed,1,statutory_regulatory,New id,2027-01-15,2026-11-24,active,,1,,XLU,FERC,tests/fixtures/catalysts_calendar.csv
-later,1,corporate_macro,Not yet announced,2027-03-01,2026-12-15,active,,0,,SOXX,AVGO,tests/fixtures/catalysts_calendar.csv
-cancelled_one,1,statutory_regulatory,Cancelled rule,2026-12-01,2026-10-01,cancelled,,0,,XLK,AVGO,tests/fixtures/catalysts_calendar.csv
-held_one,1,statutory_regulatory,Already held,2026-12-15,2026-10-01,held,,0,,PAVE,DOE,tests/fixtures/catalysts_calendar.csv
-no_announce,1,corporate_macro,Missing announcement,2027-04-01,,active,,0,,BOTZ,AVGO,tests/fixtures/catalysts_calendar.csv
-overdue,1,corporate_macro,Already past,2026-11-01,2026-10-01,active,,0,,SHY,BLS,tests/fixtures/catalysts_calendar.csv
-bucket30,1,corporate_macro,Thirty days,2026-12-31,2026-11-01,active,,0,,IEF,rates,tests/fixtures/catalysts_calendar.csv
-bucket31,1,corporate_macro,Thirty one days,2027-01-01,2026-11-01,active,,0,,TLT,rates,tests/fixtures/catalysts_calendar.csv
-bucket90,1,corporate_macro,Ninety days,2027-03-01,2026-11-01,active,,0,,LQD,rates,tests/fixtures/catalysts_calendar.csv
-bucket91,1,corporate_macro,Ninety one days,2027-03-02,2026-11-01,active,,0,,HYG,rates,tests/fixtures/catalysts_calendar.csv
-bucket365,1,corporate_macro,Three sixty five days,2027-12-01,2026-11-01,active,,0,,AGG,rates,tests/fixtures/catalysts_calendar.csv
-bucket366,1,corporate_macro,Three sixty six days,2027-12-02,2026-11-01,active,,0,,BND,rates,tests/fixtures/catalysts_calendar.csv
-extended_open,1,statutory_regulatory,Extended and still open,2027-02-01,2026-11-01,extended,,1,10,XLI,GEV,tests/fixtures/catalysts_calendar.csv
+catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path,outcome
+ga,1,statutory_regulatory,Original Ga deadline,2026-11-27,2026-11-01,superseded,ga:2,0,,REMX,Gallium,tests/fixtures/catalysts_calendar.csv,
+ga,2,statutory_regulatory,Extended Ga deadline,2027-01-27,2026-11-24,active,,1,3,REMX,Gallium,tests/fixtures/catalysts_calendar.csv,
+chain,1,statutory_regulatory,Chain v1,2026-12-01,2026-10-01,superseded,chain:2,0,,GRID,A,tests/fixtures/catalysts_calendar.csv,
+chain,2,statutory_regulatory,Chain v2,2027-02-01,2026-11-10,superseded,chain:3,1,5,GRID,A,tests/fixtures/catalysts_calendar.csv,
+chain,3,statutory_regulatory,Chain v3,2027-04-01,2026-11-20,active,,2,,GRID,A,tests/fixtures/catalysts_calendar.csv,
+lag,1,corporate_macro,Lagged lower version still marked active,2026-12-20,2026-10-01,active,,0,,SMH,MU,tests/fixtures/catalysts_calendar.csv,
+lag,2,corporate_macro,Lagged higher version,2027-06-01,2026-11-24,active,,1,,SMH,MU,tests/fixtures/catalysts_calendar.csv,
+rename,1,statutory_regulatory,Old id,2026-12-01,2026-10-01,superseded,renamed:1,0,,XLU,FERC,tests/fixtures/catalysts_calendar.csv,
+renamed,1,statutory_regulatory,New id,2027-01-15,2026-11-24,active,,1,,XLU,FERC,tests/fixtures/catalysts_calendar.csv,
+later,1,corporate_macro,Not yet announced,2027-03-01,2026-12-15,active,,0,,SOXX,AVGO,tests/fixtures/catalysts_calendar.csv,
+cancelled_one,1,statutory_regulatory,Cancelled rule,2026-12-01,2026-10-01,cancelled,,0,,XLK,AVGO,tests/fixtures/catalysts_calendar.csv,
+held_one,1,statutory_regulatory,Already held,2026-12-15,2026-10-01,held,,0,,PAVE,DOE,tests/fixtures/catalysts_calendar.csv,deadline passed; no further action
+no_announce,1,corporate_macro,Missing announcement,2027-04-01,,active,,0,,BOTZ,AVGO,tests/fixtures/catalysts_calendar.csv,
+overdue,1,corporate_macro,Already past,2026-11-01,2026-10-01,active,,0,,SHY,BLS,tests/fixtures/catalysts_calendar.csv,
+bucket30,1,corporate_macro,Thirty days,2026-12-31,2026-11-01,active,,0,,IEF,rates,tests/fixtures/catalysts_calendar.csv,
+bucket31,1,corporate_macro,Thirty one days,2027-01-01,2026-11-01,active,,0,,TLT,rates,tests/fixtures/catalysts_calendar.csv,
+bucket90,1,corporate_macro,Ninety days,2027-03-01,2026-11-01,active,,0,,LQD,rates,tests/fixtures/catalysts_calendar.csv,
+bucket91,1,corporate_macro,Ninety one days,2027-03-02,2026-11-01,active,,0,,HYG,rates,tests/fixtures/catalysts_calendar.csv,
+bucket365,1,corporate_macro,Three sixty five days,2027-12-01,2026-11-01,active,,0,,AGG,rates,tests/fixtures/catalysts_calendar.csv,
+bucket366,1,corporate_macro,Three sixty six days,2027-12-02,2026-11-01,active,,0,,BND,rates,tests/fixtures/catalysts_calendar.csv,
+extended_open,1,statutory_regulatory,Extended and still open,2027-02-01,2026-11-01,extended,,1,10,XLI,GEV,tests/fixtures/catalysts_calendar.csv,

@@ -1,0 +1,6 @@
+date,bottleneck,metric,value_low,value_high,unit,direction_good,source,source_path,confidence
+2026-10-01,HBM & DRAM,dram_demand_fulfilment_pct,70,80,pct,higher,synthetic prior,tests/fixtures/indicator_quotes.csv,high
+2026-12-01,HBM & DRAM,dram_demand_fulfilment_pct,50,60,pct,higher,synthetic latest,tests/fixtures/indicator_quotes.csv,high
+2026-10-14,ABF film & IC substrates,high_end_abf_gap_2027_pct,9.3,9.3,pct,lower,synthetic ms,tests/fixtures/indicator_quotes.csv,medium
+2026-12-02,ABF film & IC substrates,high_end_abf_gap_2027_pct,40,40,pct,lower,synthetic digitimes,tests/fixtures/indicator_quotes.csv,medium
+2026-12-01,HBM & DRAM,memory_inventory_days,0,10,days,higher,synthetic inventory,tests/fixtures/indicator_quotes.csv,high

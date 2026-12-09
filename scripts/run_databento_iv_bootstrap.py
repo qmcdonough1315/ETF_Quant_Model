@@ -22,6 +22,10 @@ strikes near spot, spot missing, or no ATM IV row is not requested again.
 API errors are. Results still merge on (as_of_date, ticker) unless
 ``--overwrite``.
 
+Default ``--artifact`` directory: ``ETF_IV_HISTORY_DIR`` if set, else
+``/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history`` when that
+directory exists, else repo-relative ``data/option_iv_history``.
+
 Example:
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --cost-only
   PYTHONPATH=. python3 scripts/run_databento_iv_bootstrap.py --tickers SPY --start 2024-01-01 --end 2024-01-31
@@ -84,10 +88,9 @@ def main() -> None:
         default=None,
         help=(
             "Output CSV path (default: "
-            f"{default_iv_artifact_path()} — prefers "
+            f"{default_iv_artifact_path()} — ETF_IV_HISTORY_DIR if set, else "
             "/Users/Quinn/Developer/ETF_Quant_Model/data/option_iv_history "
-            "when that directory exists, else repo-relative data/option_iv_history; "
-            "override with ETF_IV_HISTORY_DIR)"
+            "when that directory exists, else repo-relative data/option_iv_history)"
         ),
     )
     parser.add_argument(

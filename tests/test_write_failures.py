@@ -709,7 +709,7 @@ def test_weekly_run_uploads_realism_and_backtest_summaries():
     block = weekly[start:]
     assert start > weekly.rfind("python main.py")
     assert "if: always()" in block
-    assert "uses: actions/upload-artifact@v4" in block
+    assert "uses: actions/upload-artifact@v7" in block
     assert "retention-days: 30" in block
     assert "data/realism/" in block
     assert "artifacts/**/summary.json" in block

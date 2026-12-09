@@ -17,10 +17,12 @@ from scripts.marky_labels import (
     DEFAULT_REPORTS,
     DEFAULT_WATCHLIST,
     HISTORY_COLUMNS,
+    LABEL_COLUMNS,
     Label,
     apply_roll,
     attach_returns,
     build_labels,
+    currency_for_ticker,
     history_csv,
     labels_csv,
     main,
@@ -29,6 +31,7 @@ from scripts.marky_labels import (
     parse_scorecards,
     parse_watchlist,
     split_legs,
+    split_legs_with_unpriced,
     status_ordinal,
 )
 
@@ -193,10 +196,13 @@ def test_watchlist_legs_opened_dates_and_entry_prices():
     assert items["T6"].long_legs == ("VNP.TO",)
     assert items["T6"].short_legs == ("UAMY",)
     assert items["T6"].entry == "VNP.TO=31.79;UAMY=2.38"
-    assert items["T7"].long_legs == ("MSFT", "GOOGL", "META", "LQD")
-    assert items["T7"].short_legs == ("ORCL", "CRWV", "HYG")
+    assert items["T7"].long_legs == ("LQD",)
+    assert items["T7"].short_legs == ("HYG",)
+    assert items["T7"].unpriced_legs == ("MSFT", "GOOGL", "META", "ORCL", "CRWV")
+    assert items["T7"].entry == "LQD=103.08;HYG=76.53"
     assert items["T9"].long_legs == ("SHY", "IEF")
     assert items["T9"].short_legs == ("TLT",)
+    assert items["T9"].unpriced_legs == ()
     assert "2Y/5Y" in items["T9"].instruments
     assert items["T10"].opened == date(2026, 11, 22)
     assert items["T10"].long_legs == ("MU",)
@@ -204,6 +210,7 @@ def test_watchlist_legs_opened_dates_and_entry_prices():
     assert items["T11"].opened == date(2026, 11, 29)
     assert items["T11"].long_legs == ("MU", "GEV", "NVDA")
     assert items["T11"].short_legs == ("ORCL", "CRWV")
+    assert items["T11"].unpriced_legs == ()
     assert items["T12"].long_legs == ("LYC.AX", "MP")
     assert items["T12"].short_legs == ()
     assert items["T12"].entry == "LYC.AX=13.60;MP=35.81"
@@ -214,6 +221,13 @@ def test_watchlist_legs_opened_dates_and_entry_prices():
     assert items["T14"].long_legs == ("GEV",)
     assert split_legs("LITE, COHR vs AXTI") == (("LITE", "COHR"), ("AXTI",))
     assert split_legs("MU, 000660.KS") == (("MU", "000660.KS"), ())
+    assert currency_for_ticker("4062.T") == "JPY"
+    assert currency_for_ticker("3037.TW") == "TWD"
+    assert currency_for_ticker("000660.KS") == "KRW"
+    assert currency_for_ticker("ENR.DE") == "EUR"
+    assert currency_for_ticker("VNP.TO") == "CAD"
+    assert currency_for_ticker("LYC.AX") == "AUD"
+    assert currency_for_ticker("MU") == "USD"
 
 
 def test_original_horizon_stays_on_the_first_wording():
@@ -266,7 +280,14 @@ def _panel() -> tuple[pd.DataFrame, date, date, date]:
     entry = date(2026, 11, 21)
     index = pd.date_range(entry.isoformat(), "2027-06-01", freq="D")
     prices = pd.DataFrame(
-        {"VNP.TO": 100.0, "UAMY": 100.0, "VOO": 100.0, "MU": 100.0},
+        {
+            "VNP.TO": 100.0,
+            "UAMY": 100.0,
+            "VOO": 100.0,
+            "MU": 100.0,
+            # Flat CAD keeps the VNP.TO excess math identical to local currency.
+            "CADUSD=X": 1.0,
+        },
         index=index,
     )
     h4 = entry + timedelta(weeks=4)
@@ -311,6 +332,7 @@ def test_forward_excess_vs_voo_is_blank_when_the_horizon_has_not_elapsed():
     on_4w = attach_returns([label, long_only], prices, h4)
     # Long +10%, short 0%, VOO +5% → excess 0.05. Long-only MU −10% vs VOO +5%.
     assert on_4w[0].excess_4w == pytest.approx(0.05)
+    assert on_4w[0].partial is False
     assert on_4w[0].excess_13w is None
     assert on_4w[0].excess_26w is None
     assert on_4w[1].excess_4w == pytest.approx(-0.10 / 1.0 - 0.05)
@@ -322,9 +344,95 @@ def test_forward_excess_vs_voo_is_blank_when_the_horizon_has_not_elapsed():
     assert missing_close.excess_13w is None
     assert missing_close.excess_26w is None
     table = list(csv.DictReader(labels_csv(too_soon).splitlines()))
+    assert list(table[0]) == list(LABEL_COLUMNS)
     assert table[0]["excess_4w"] == ""
     assert table[0]["excess_13w"] == ""
     assert table[0]["excess_26w"] == ""
+    assert table[0]["partial"] == ""
+
+
+def test_usd_conversion_uses_fx_for_jpy_leg():
+    entry = date(2026, 11, 21)
+    h4 = entry + timedelta(weeks=4)
+    index = pd.date_range(entry.isoformat(), h4.isoformat(), freq="D")
+    prices = pd.DataFrame(
+        {
+            "4062.T": 1000.0,
+            "JPYUSD=X": 0.0060,
+            "VOO": 100.0,
+        },
+        index=index,
+    )
+    prices.loc[pd.Timestamp(h4), "4062.T"] = 1100.0
+    prices.loc[pd.Timestamp(h4), "JPYUSD=X"] = 0.0066
+    prices.loc[pd.Timestamp(h4), "VOO"] = 100.0
+    label = Label(
+        thesis_id="T2",
+        linked_to="",
+        opened=date(2026, 11, 20),
+        closed_on=None,
+        horizon_end=None,
+        instruments="4062.T",
+        long_legs=("4062.T",),
+        short_legs=(),
+        entry="4062.T=4672",
+    )
+    usd = attach_returns([label], prices, h4)[0]
+    # Local +10%, JPYUSD +10% → USD +21%; VOO flat → excess 0.21.
+    assert usd.excess_4w == pytest.approx(1.1 * 1.1 - 1.0)
+    assert usd.partial is False
+    local = attach_returns([label], prices, h4, local_currency=True)[0]
+    assert local.excess_4w == pytest.approx(0.10)
+
+
+def test_bond_thesis_keeps_only_etf_proxies_and_records_unpriced_legs():
+    instruments = "MSFT/GOOGL/META bonds, LQD vs ORCL/CRWV bonds, HYG"
+    longs, shorts, unpriced = split_legs_with_unpriced(instruments)
+    assert longs == ("LQD",)
+    assert shorts == ("HYG",)
+    assert unpriced == ("MSFT", "GOOGL", "META", "ORCL", "CRWV")
+    assert split_legs(instruments) == (("LQD",), ("HYG",))
+    # Equity relative thesis mentions bonds in the name cell, not instruments.
+    equity = "Long MU, GEV, NVDA vs ORCL, CRWV (equal-weight, relative)"
+    assert split_legs_with_unpriced(equity) == (
+        ("MU", "GEV", "NVDA"),
+        ("ORCL", "CRWV"),
+        (),
+    )
+    labels = {label.thesis_id: label for label in _labels()}
+    assert labels["T7"].long_legs == ("LQD",)
+    assert labels["T7"].short_legs == ("HYG",)
+    assert labels["T7"].unpriced_legs == ("MSFT", "GOOGL", "META", "ORCL", "CRWV")
+    row = next(
+        row
+        for row in csv.DictReader(labels_csv(_labels_with_roll()).splitlines())
+        if row["thesis_id"] == "T7"
+    )
+    assert row["long_legs"] == "LQD"
+    assert row["short_legs"] == "HYG"
+    assert row["unpriced_legs"] == "MSFT;GOOGL;META;ORCL;CRWV"
+
+
+def test_missing_leg_leaves_excess_blank_and_sets_partial():
+    prices, h4, _h13, _h26 = _panel()
+    label = Label(
+        thesis_id="TX",
+        linked_to="",
+        opened=date(2026, 11, 20),
+        closed_on=None,
+        horizon_end=None,
+        instruments="MU, MISSING",
+        long_legs=("MU", "MISSING"),
+        short_legs=(),
+        entry="MU=690.44",
+    )
+    attached = attach_returns([label], prices, h4)[0]
+    # Old behaviour would average MU alone (−10% − 5% VOO). Now blank + partial.
+    assert attached.excess_4w is None
+    assert attached.partial is True
+    row = list(csv.DictReader(labels_csv([attached]).splitlines()))[0]
+    assert row["excess_4w"] == ""
+    assert row["partial"] == "true"
 
 
 def test_rolled_label_keeps_the_same_entry_session():
@@ -380,6 +488,7 @@ def test_cli_override_writes_csv_and_does_not_download(tmp_path, monkeypatch, ca
     ]
     assert [row["status_ordinal"] for row in t6_rows] == ["-1", "1", "1"]
     by_id = {row["thesis_id"]: row for row in labels}
+    assert list(labels[0]) == list(LABEL_COLUMNS)
     assert by_id["T6"]["closed_on"] == "2026-11-27"
     assert by_id["T6"]["horizon_end"] == "2026-11-27"
     assert by_id["T6r1"]["horizon_end"] == "2027-01-27"
@@ -387,9 +496,13 @@ def test_cli_override_writes_csv_and_does_not_download(tmp_path, monkeypatch, ca
     assert by_id["T6r1"]["linked_to"] == "T6"
     assert by_id["T6r1"]["long_legs"] == "VNP.TO"
     assert by_id["T6r1"]["short_legs"] == "UAMY"
+    assert by_id["T7"]["long_legs"] == "LQD"
+    assert by_id["T7"]["short_legs"] == "HYG"
+    assert by_id["T7"]["unpriced_legs"] == "MSFT;GOOGL;META;ORCL;CRWV"
     assert by_id["T6"]["excess_4w"] == ""
     assert by_id["T6r1"]["excess_4w"] == ""
     assert by_id["T6r1"]["excess_26w"] == ""
+    assert by_id["T6"]["partial"] == ""
     assert "T6r1" in capsys.readouterr().out
     assert "/workspace" not in history_path.read_text(encoding="utf-8")
 
@@ -405,10 +518,14 @@ def test_shipped_history_matches_the_fixture_scorecards():
     assert "T13" in labels and "T14" in labels
     table = list(csv.DictReader(labels.splitlines()))
     assert table
+    assert list(table[0]) == list(LABEL_COLUMNS)
     by_id = {row["thesis_id"]: row for row in table}
     assert by_id["T6"]["closed_on"] == "2026-11-27"
     assert by_id["T6r1"]["closed_on"] == ""
+    assert by_id["T7"]["long_legs"] == "LQD"
+    assert by_id["T7"]["unpriced_legs"] == "MSFT;GOOGL;META;ORCL;CRWV"
     for row in table:
         assert row["excess_4w"] == ""
         assert row["excess_13w"] == ""
         assert row["excess_26w"] == ""
+        assert row["partial"] == ""

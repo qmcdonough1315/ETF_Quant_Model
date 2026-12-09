@@ -374,7 +374,11 @@ def fetch_macro_indicators(start_date: str = "1996-01-01") -> pd.DataFrame:
             if col in macro_monthly.columns:
                 macro_monthly[col] = macro_monthly[col].pct_change()
 
-        out = macro_monthly.dropna()
+        # Keep partial months: lag-2 series (CPI/M2/INDPRO) are often NaN in the
+        # current and prior calendar months while market/daily series already
+        # have prints. A joint dropna() hid those prints and made per-series
+        # freshness checks look falsely stale (PR #82).
+        out = macro_monthly.dropna(how="all")
         cache = out.reset_index()
         cache.rename(columns={cache.columns[0]: "DATE"}, inplace=True)
         cache.to_csv(MACRO_CACHE_PATH, index=False)
@@ -395,7 +399,7 @@ def fetch_macro_indicators(start_date: str = "1996-01-01") -> pd.DataFrame:
                     raw[col] = raw[col].pct_change()
         raw.index = raw.index.to_period("M")
         print(f"  • Using local macro cache through {raw.index.max()} ({MACRO_CACHE_PATH})")
-        return _attach_provenance(raw.dropna(), "cache")
+        return _attach_provenance(raw.dropna(how="all"), "cache")
 
 
 def _empty_vintage_frame() -> pd.DataFrame:

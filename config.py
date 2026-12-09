@@ -180,11 +180,13 @@ FACTOR_STALE_AFTER_MONTHS = 2
 MACRO_STALE_AFTER_MONTHS = 1
 
 # Months after the observation month a FRED series is expected to be available
-# at month-end (monthly national accounts ≈2; market/daily series resampled ≈0).
+# at month-end (monthly national accounts ≈2; market/daily series resampled ≈0;
+# STLFSI4 is weekly and often has no print in the young decision month yet).
 MACRO_PUBLICATION_LAG_MONTHS = {
     "CPIAUCSL": 2,
     "M2SL": 2,
     "INDPRO": 2,
+    "STLFSI4": 1,
 }
 FAIL_ON_STALE_DATA = True
 

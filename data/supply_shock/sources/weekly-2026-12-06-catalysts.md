@@ -14,6 +14,8 @@ Attributed excerpt for `data/supply_shock/catalysts.csv`. Facts are taken from t
 
 The weekly catalyst table states Oracle FQ2 on 14 Dec (after close). Taiwan December monthly sales are due by 10 Jan. The BE binding-contract falsifier is the T14 falsifier date 31 Jan 2027 (Bloom and SpaceX binding supply contract, or GEV Q4 gas orders). Linked ETFs for the BE/GEV row use sleeves already on the book for those names (XLU for BE; XLI for GEV).
 
+The weekly also pins **SpaceX TCEQ construction from 31 Dec** (Bloom / permit-only power). That hard date is not in Cher Briefing #4 (which only notes the TCEQ filing); the calendar row keeps `announced_date` 2026-12-04 and cites `briefing-2026-12-04-watch.md` per the EQ-H2 Dec 4 seed list, with this weekly providing the 31 Dec effective date.
+
 ## Outcome on an existing row
 
 - `bls_nov_payrolls`: status `held`; outcome `-6k vs ~+86-90k expected; unemployment 4.0%` (EQ-H2 prompt text; weekly: November payrolls fell 6k against roughly +86–90k expected; unemployment 4.0%).

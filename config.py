@@ -64,7 +64,7 @@ ETF_CATEGORIES = {
     ],
     # Consumer Staples
     "Consumer Staples": [
-        "XLP", "VDC", "IYK", "FSTA", "RHS", "PBJ", "KXI", "PSL",
+        "XLP", "VDC", "IYK", "FSTA", "RSPS", "PBJ", "KXI", "PSL",
         "PSCC", "FXG",
     ],
     # Energy
@@ -119,6 +119,14 @@ ETF_CATEGORY_BY_TICKER = {
     ticker: category
     for category, tickers in ETF_CATEGORIES.items()
     for ticker in tickers
+}
+
+# Live ticker → (pre-rename ticker, first session under the new symbol).
+# Yahoo often backfills the full series under the successor; price stitching
+# and universe_asof use this map so point-in-time code still sees the legacy
+# symbol before the rename date.
+ETF_TICKER_RENAMES: dict[str, tuple[str, date]] = {
+    "RSPS": ("RHS", date(2023, 6, 7)),
 }
 
 # Model Parameters

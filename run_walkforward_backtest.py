@@ -61,6 +61,7 @@ from modules.fund_scorer import score_and_rank_funds
 from modules.point_in_time import (
     apply_delist_to_prices,
     apply_delist_to_returns,
+    apply_ticker_renames_to_prices,
     backtest_tickers,
     ken_french_asof,
     macro_asof,
@@ -447,7 +448,9 @@ def _execute_walkforward(
     looks_like_prices = bool((prices.iloc[0].abs() > 1.0).any())
     if looks_like_prices:
         prices = apply_delist_to_prices(prices)
+        # Continuous successor series → returns → split at rename month.
         returns_df = prices.pct_change().dropna(how="all")
+        returns_df = apply_ticker_renames_to_prices(returns_df)
     else:
         returns_df = prices.copy()
     returns_df = apply_delist_to_returns(returns_df)

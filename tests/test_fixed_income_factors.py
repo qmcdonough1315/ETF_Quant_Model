@@ -13,6 +13,7 @@ import config
 from modules.data_ingestion import (
     _reject_universe_series,
     assemble_bond_factors,
+    def_return_from_baa_minus_dgs10,
     fetch_bond_factors,
     treasury_return_from_yield,
 )
@@ -41,6 +42,13 @@ def test_fixed_income_factors_default_off():
     assert config.BOND_FACTORS == ["Mkt_RF", "TERM", "DEF"]
     assert factors_for_ticker("BND") == list(config.TARGET_FACTORS)
     assert factors_for_ticker("GLD") == list(config.TARGET_FACTORS)
+
+
+def test_def_yield_proxy_flag_default_off():
+    """Walk-forward DEF proxy hook stays off; live DEF is not swapped."""
+    assert config.USE_DEF_YIELD_PROXY is False
+    assert config.BOND_DEF_BAA_SERIES == "DBAA"
+    assert config.DEF_PROXY_DURATION == 8.0
 
 
 # Sharpe from the checked-in HOLD_OUT pair. A later regen must keep these
@@ -85,6 +93,7 @@ def test_bond_series_are_not_universe_etfs():
         config.BOND_CORPORATE_TR_SERIES,
         config.BOND_TERM_YIELD_SERIES,
         config.BOND_RF_SERIES,
+        config.BOND_DEF_BAA_SERIES,
     ]
     universe = set(config.ETF_POPULATION)
     for series_id in ids:
@@ -114,9 +123,68 @@ def test_duration_approximation_and_credit_spread():
     )
     last = frame.index.max()
     assert frame.attrs["term_source"] == "dgs10_duration"
+    assert frame.attrs["def_source"] == "ice_bofa_corp_minus_treasury"
+    assert "DEF_PROXY" not in frame.columns
     assert frame.loc[last, "TERM"] == pytest.approx(expected_tsy - 0.002)
     corp_ret = 103.0 / 101.0 - 1.0
     assert frame.loc[last, "DEF"] == pytest.approx(corp_ret - expected_tsy)
+
+
+def test_baa_minus_dgs10_proxy_formula():
+    """DEF_PROXY = -duration * Δ(DBAA − DGS10) with yields in decimal."""
+    stamps = _month_end("1995-12-01", 3)
+    # Spread 2.00% → 2.20%: Δspread = 0.002, duration 8 → proxy = -0.016.
+    baa = pd.Series([6.0, 6.0, 6.3], index=stamps)
+    dgs = pd.Series([4.0, 4.0, 4.1], index=stamps)
+    got = def_return_from_baa_minus_dgs10(baa, dgs, duration=8.0)
+    assert got.iloc[-1] == pytest.approx(-8.0 * 0.002)
+
+
+def test_def_proxy_flag_off_keeps_ice_only():
+    stamps = _month_end("1995-12-01", 4)
+    corp = pd.Series([100.0, 101.0, 102.0, 104.0], index=stamps)
+    yields = pd.Series([4.0, 4.0, 4.05, 4.1], index=stamps)
+    baa = pd.Series([6.0, 6.0, 6.1, 6.3], index=stamps)
+    rf = pd.Series(0.002, index=pd.PeriodIndex(stamps, freq="M"))
+    frame = assemble_bond_factors(
+        corp_levels=corp,
+        yield_levels=yields,
+        rf=rf,
+        baa_levels=baa,
+        use_def_proxy=False,
+        start_date="1990-01-01",
+        today="2020-01-15",
+    )
+    assert "DEF_PROXY" not in frame.columns
+    assert frame.attrs["def_source"] == "ice_bofa_corp_minus_treasury"
+    assert (frame["def_source"] == "ice_bofa_corp_minus_treasury").all()
+
+
+def test_def_proxy_flag_on_builds_labeled_alternate():
+    stamps = _month_end("1995-12-01", 4)
+    corp = pd.Series([100.0, 101.0, 102.0, 104.0], index=stamps)
+    yields = pd.Series([4.0, 4.0, 4.05, 4.1], index=stamps)
+    baa = pd.Series([6.0, 6.0, 6.1, 6.3], index=stamps)
+    rf = pd.Series(0.002, index=pd.PeriodIndex(stamps, freq="M"))
+    frame = assemble_bond_factors(
+        corp_levels=corp,
+        yield_levels=yields,
+        rf=rf,
+        baa_levels=baa,
+        use_def_proxy=True,
+        def_proxy_duration=8.0,
+        start_date="1990-01-01",
+        today="2020-01-15",
+    )
+    assert "DEF_PROXY" in frame.columns
+    assert frame.attrs["def_source"] == "baa_minus_dgs10_duration"
+    assert (frame["def_source"] == "baa_minus_dgs10_duration").all()
+    # Live DEF stays the ICE corporate − Treasury spread (not the proxy).
+    last = frame.index.max()
+    # Last month: BAA 6.3→6.1 was prior; Δ(DBAA−DGS10) = (6.3−4.1) − (6.1−4.05) = 0.15 pp → 0.0015
+    assert frame.loc[last, "DEF_PROXY"] == pytest.approx(-8.0 * 0.0015)
+    assert frame.loc[last, "DEF"] != pytest.approx(frame.loc[last, "DEF_PROXY"])
+    assert frame.attrs["ice_def_source"] == "ice_bofa_corp_minus_treasury"
 
 
 def test_long_treasury_index_is_preferred_over_the_yield_approximation():
@@ -210,6 +278,7 @@ def test_fetch_bond_factors_prints_corporate_history_and_uses_dgs10(monkeypatch,
         str(tmp_path / "bond_factors.csv"),
     )
     monkeypatch.setattr(config, "BOND_TREASURY_TR_SERIES", None)
+    monkeypatch.setattr(config, "USE_DEF_YIELD_PROXY", False)
     rf_idx = pd.period_range("1995-12", periods=40, freq="M")
     rf = pd.Series(0.002, index=rf_idx)
     frame = fetch_bond_factors("1996-01-01", rf=rf, today="1999-06-15")
@@ -218,12 +287,60 @@ def test_fetch_bond_factors_prints_corporate_history_and_uses_dgs10(monkeypatch,
     assert "years" in printed
     assert "DGS10" in printed
     assert "dgs10_duration" in printed
+    assert "USE_DEF_YIELD_PROXY is off" in printed
+    assert "DBAA" not in printed
     assert frame.attrs["term_source"] == "dgs10_duration"
+    assert frame.attrs["def_source"] == "ice_bofa_corp_minus_treasury"
     assert "TERM" in frame.columns and "DEF" in frame.columns
+    assert "DEF_PROXY" not in frame.columns
     # Corporate history starts in 2023, so DEF is empty on a 1996-1999 yield sample
     # that ends before the corporate index. TERM still exists from DGS10.
     assert frame["TERM"].notna().any()
-    assert (tmp_path / "bond_factors.csv").exists()
+    cache = pd.read_csv(tmp_path / "bond_factors.csv")
+    assert "def_source" in cache.columns
+    assert "DEF_PROXY" not in cache.columns
+    assert (cache["def_source"] == "ice_bofa_corp_minus_treasury").all()
+
+
+def test_fetch_bond_factors_proxy_on_builds_def_proxy(monkeypatch, tmp_path, capsys):
+    corp_idx = _month_end("2023-12-01", 24)
+    corp = pd.Series(np.linspace(100.0, 124.0, len(corp_idx)), index=corp_idx)
+    yield_idx = _month_end("1995-12-01", 48)
+    yields = pd.Series(np.linspace(4.0, 4.5, len(yield_idx)), index=yield_idx)
+    baa = pd.Series(np.linspace(6.0, 6.8, len(yield_idx)), index=yield_idx)
+    fred = {
+        "BAMLCC0A0CMTRIV": corp,
+        "DGS10": yields,
+        "DBAA": baa,
+    }
+
+    def _reader(series_id, source, start=None):
+        assert source == "fred"
+        assert series_id not in config.ETF_POPULATION
+        return fred[series_id].to_frame(series_id)
+
+    monkeypatch.setattr("modules.data_ingestion.web.DataReader", _reader)
+    monkeypatch.setattr(
+        "modules.data_ingestion.BOND_FACTORS_CACHE_PATH",
+        str(tmp_path / "bond_factors.csv"),
+    )
+    monkeypatch.setattr(config, "BOND_TREASURY_TR_SERIES", None)
+    monkeypatch.setattr(config, "USE_DEF_YIELD_PROXY", True)
+    rf_idx = pd.period_range("1995-12", periods=48, freq="M")
+    rf = pd.Series(0.002, index=rf_idx)
+    frame = fetch_bond_factors("1996-01-01", rf=rf, today="1999-06-15")
+    printed = capsys.readouterr().out
+    assert "DBAA" in printed
+    assert "DEF_PROXY" in printed
+    assert "years" in printed
+    assert frame.attrs["def_source"] == "baa_minus_dgs10_duration"
+    assert "DEF_PROXY" in frame.columns
+    assert frame["DEF_PROXY"].notna().any()
+    # Live DEF column remains the ICE spread (short corp history → mostly NaN here).
+    assert "DEF" in frame.columns
+    cache = pd.read_csv(tmp_path / "bond_factors.csv")
+    assert "DEF_PROXY" in cache.columns
+    assert (cache["def_source"] == "baa_minus_dgs10_duration").all()
 
 
 def _panel(n_months: int = 36, seed: int = 11):

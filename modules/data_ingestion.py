@@ -818,6 +818,24 @@ def treasury_return_from_yield(yield_pct: pd.Series, duration: float) -> pd.Seri
     return (y.shift(1) / 12.0) - float(duration) * y.diff()
 
 
+def def_return_from_baa_minus_dgs10(
+    baa_pct: pd.Series,
+    dgs10_pct: pd.Series,
+    duration: float = 8.0,
+) -> pd.Series:
+    """
+    Approximate DEF as ``-duration * Δ(DBAA − DGS10)`` with yields in decimal.
+
+    ``DEF_PROXY_DURATION`` (default 8.0) is an assumption, not a calibration.
+    Research alternate only; live DEF stays the ICE corporate−Treasury spread.
+    """
+    baa = _to_month_end_levels(baa_pct).astype(float) / 100.0
+    dgs = _to_month_end_levels(dgs10_pct).astype(float) / 100.0
+    baa_m, dgs_m = baa.align(dgs, join="inner")
+    spread = baa_m - dgs_m
+    return (-float(duration) * spread.diff()).rename("DEF_PROXY")
+
+
 def _rf_monthly(rf: pd.Series) -> pd.Series:
     values = pd.to_numeric(rf, errors="coerce")
     if isinstance(values.index, pd.PeriodIndex):
@@ -845,6 +863,9 @@ def assemble_bond_factors(
     duration: float = 8.0,
     start_date: str = "1996-01-01",
     today=None,
+    baa_levels: pd.Series | None = None,
+    use_def_proxy: bool = False,
+    def_proxy_duration: float = 8.0,
 ) -> pd.DataFrame:
     """
     Build monthly TERM and DEF.
@@ -854,6 +875,11 @@ def assemble_bond_factors(
     RF cancels). An ICE BofA Treasury total-return index is used only when its
     first month is on or before ``start_date``. Otherwise TERM uses the DGS10
     duration approximation.
+
+    When ``use_def_proxy`` is True, also build ``DEF_PROXY`` from Moody's BAA
+    minus DGS10 (``-def_proxy_duration × Δ(DBAA − DGS10)``) as a labeled
+    research alternate. Live ``DEF`` stays the ICE spread; ``def_source``
+    records the proxy provenance.
 
     Dates are the month the return occurred. The unfinished current calendar
     month is dropped, the same rule as ETF monthly bars. Decision-time code
@@ -881,19 +907,47 @@ def assemble_bond_factors(
     )
     frame["TERM"] = frame["treasury_return"] - frame["RF"]
     frame["DEF"] = frame["corp_return"] - frame["treasury_return"]
+    ice_def_source = "ice_bofa_corp_minus_treasury"
+    if use_def_proxy:
+        if baa_levels is None or yield_levels is None:
+            raise ValueError("DBAA and DGS10 yields are required when USE_DEF_YIELD_PROXY is on")
+        frame["DEF_PROXY"] = def_return_from_baa_minus_dgs10(
+            baa_levels, yield_levels, duration=def_proxy_duration
+        )
+        def_source = "baa_minus_dgs10_duration"
+    else:
+        def_source = ice_def_source
     frame = frame.dropna(subset=["TERM"]).sort_index()
     frame = _drop_unfinished_calendar_month(frame, today=today)
     start = pd.Period(pd.Timestamp(start_date), freq="M")
     frame = frame.loc[frame.index >= start].copy()
     frame["term_source"] = term_source
+    frame["def_source"] = def_source
     frame.attrs["term_source"] = term_source
+    frame.attrs["def_source"] = def_source
+    frame.attrs["ice_def_source"] = ice_def_source
     frame.attrs["treasury_series_id"] = treasury_series_id if use_index else None
     frame.attrs["duration"] = None if use_index else float(duration)
+    frame.attrs["def_proxy_duration"] = (
+        float(def_proxy_duration) if use_def_proxy else None
+    )
     return frame
 
 
 def _bond_factor_columns(frame: pd.DataFrame) -> pd.DataFrame:
-    keep = [c for c in ("TERM", "DEF", "treasury_return", "corp_return", "term_source") if c in frame.columns]
+    keep = [
+        c
+        for c in (
+            "TERM",
+            "DEF",
+            "DEF_PROXY",
+            "treasury_return",
+            "corp_return",
+            "term_source",
+            "def_source",
+        )
+        if c in frame.columns
+    ]
     return frame[keep].copy()
 
 
@@ -922,6 +976,8 @@ def _load_bond_factor_cache(start_date: str, cache_path: str | None = None) -> p
     out = raw.loc[raw.index >= start].copy()
     if "term_source" in out.columns and len(out):
         out.attrs["term_source"] = str(out["term_source"].iloc[-1])
+    if "def_source" in out.columns and len(out):
+        out.attrs["def_source"] = str(out["def_source"].iloc[-1])
     return out
 
 
@@ -930,7 +986,12 @@ def _print_bond_factor_span(frame: pd.DataFrame) -> None:
         str(frame["term_source"].iloc[-1]) if "term_source" in frame.columns and len(frame) else "unknown"
     )
     print(f"  • TERM source: {source}")
-    for column in ("TERM", "DEF"):
+    def_source = frame.attrs.get("def_source") or (
+        str(frame["def_source"].iloc[-1]) if "def_source" in frame.columns and len(frame) else None
+    )
+    if def_source is not None:
+        print(f"  • DEF source: {def_source}")
+    for column in ("TERM", "DEF", "DEF_PROXY"):
         if column not in frame.columns:
             continue
         present = frame[column].dropna()
@@ -962,6 +1023,11 @@ def fetch_bond_factors(
     ``start``; otherwise TERM is approximated from ``DGS10`` yield changes with
     ``BOND_TERM_DURATION`` (about 8).
 
+    When ``USE_DEF_YIELD_PROXY`` is True, also download Moody's ``DBAA`` and
+    build labeled ``DEF_PROXY`` = ``-DEF_PROXY_DURATION × Δ(DBAA − DGS10)``.
+    Live ``DEF`` and the columns joined onto Ken French stay the ICE spread;
+    the proxy is research-only and off by default.
+
     ``rf`` should be Ken French RF (monthly decimal), the same rate the Kalman
     regression subtracts from ETF returns. When it is omitted, FRED ``TB3MS``
     is de-annualized.
@@ -975,9 +1041,13 @@ def fetch_bond_factors(
     yield_id = str(config.BOND_TERM_YIELD_SERIES)
     treasury_id = getattr(config, "BOND_TREASURY_TR_SERIES", None)
     treasury_id = str(treasury_id).strip() if treasury_id else None
+    use_def_proxy = bool(getattr(config, "USE_DEF_YIELD_PROXY", False))
+    baa_id = str(getattr(config, "BOND_DEF_BAA_SERIES", "DBAA"))
     ids = [corp_id, yield_id]
     if treasury_id:
         ids.append(treasury_id)
+    if use_def_proxy:
+        ids.append(baa_id)
     if rf is None:
         ids.append(str(config.BOND_RF_SERIES))
     _reject_universe_series(ids)
@@ -1009,9 +1079,25 @@ def fetch_bond_factors(
         )
 
     yield_levels = None
-    if treasury_levels is None:
+    if treasury_levels is None or use_def_proxy:
         yield_levels = _download_fred_levels(yield_id, start)
         print(f"  • {_fred_history_label(yield_id, yield_levels)}")
+
+    baa_levels = None
+    if use_def_proxy:
+        baa_levels = _download_fred_levels(baa_id, start)
+        print(f"  • {_fred_history_label(baa_id, baa_levels)}")
+        print(
+            "  • USE_DEF_YIELD_PROXY is on: building labeled DEF_PROXY from "
+            f"{baa_id} − {yield_id} with duration "
+            f"{float(getattr(config, 'DEF_PROXY_DURATION', 8.0)):.1f} "
+            "(research alternate; live DEF stays ICE)."
+        )
+    else:
+        print(
+            "  • USE_DEF_YIELD_PROXY is off (default): DEF stays ICE "
+            f"{corp_id} − Treasury; no BAA−DGS10 proxy."
+        )
 
     if rf is None:
         rf_id = str(config.BOND_RF_SERIES)
@@ -1028,6 +1114,9 @@ def fetch_bond_factors(
         duration=float(config.BOND_TERM_DURATION),
         start_date=start,
         today=today,
+        baa_levels=baa_levels,
+        use_def_proxy=use_def_proxy,
+        def_proxy_duration=float(getattr(config, "DEF_PROXY_DURATION", 8.0)),
     )
     _print_bond_factor_span(frame)
     _save_bond_factor_cache(frame)

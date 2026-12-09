@@ -109,6 +109,18 @@ def test_cancelled_and_held_are_not_active():
     assert ("extended_open", 1) in keys
 
 
+def test_include_held_lists_held_rows_with_outcome():
+    hidden = active_catalysts(load_catalysts(FIXTURE), date(2026, 12, 1))
+    assert all(item.recorded_status != "held" for item in hidden)
+    shown = active_catalysts(
+        load_catalysts(FIXTURE), date(2026, 12, 1), include_held=True
+    )
+    held = next(item for item in shown if item.catalyst_id == "held_one")
+    assert held.recorded_status == "held"
+    assert held.outcome == "deadline passed; no further action"
+    assert ("cancelled_one", 1) not in {(item.catalyst_id, item.version) for item in shown}
+
+
 def test_days_to_catalyst_buckets_from_the_fixture():
     # As-of 2026-12-01. 2027 is not a leap year, so Mar 1 is 90 days out
     # and Dec 1 is 365.
@@ -148,6 +160,17 @@ def test_cli_lists_bucket_and_linked_etfs_for_the_asof(capsys):
     assert ga["bucket"] == "<=30"
     assert ga["linked_etfs"] == "REMX"
     assert ga["asof"] == "2026-11-23"
+    assert "outcome" in ga
+    assert ("held_one", "1") not in ids
+
+
+def test_cli_include_held_prints_outcome(capsys):
+    main(["--asof", "2026-12-01", "--csv", str(FIXTURE), "--include-held"])
+    table = list(csv.DictReader(capsys.readouterr().out.splitlines()))
+    held = next(row for row in table if row["catalyst_id"] == "held_one")
+    assert held["recorded_status"] == "held"
+    assert held["outcome"] == "deadline passed; no further action"
+    assert all(row["catalyst_id"] != "cancelled_one" for row in table)
 
 
 def test_unknown_linked_etf_is_rejected():
@@ -158,6 +181,7 @@ def test_unknown_linked_etf_is_rejected():
 def test_shipped_calendar_has_both_ga_ge_sb_versions_and_only_book_etfs():
     text = DEFAULT_CSV.read_text()
     assert "/workspace" not in text
+    assert "date_confidence" not in text
     rows = load_catalysts(DEFAULT_CSV)
     by_key = {(row.catalyst_id, row.version): row for row in rows}
     first = by_key[("mofcom_ga_ge_sb", 1)]
@@ -171,6 +195,23 @@ def test_shipped_calendar_has_both_ga_ge_sb_versions_and_only_book_etfs():
     assert second.status == "active"
     assert second.n_extensions == 1
     assert second.linked_etfs == ("REMX",)
+    payroll = by_key[("bls_nov_payrolls", 1)]
+    assert payroll.status == "held"
+    assert payroll.outcome == "-6k vs ~+86-90k expected; unemployment 4.0%"
+    ferc = by_key[("ferc_isone_er27_484", 1)]
+    assert ferc.status == "held"
+    assert ferc.outcome == "comment deadline passed; FERC has not ruled"
+    assert by_key[("oracle_fq2", 1)].effective_date == date(2026, 12, 14)
+    assert by_key[("spacex_tceq_construction", 1)].linked_etfs == ("XLU",)
+    assert by_key[("nittobo_tglass_fukushima_start", 1)].effective_date == date(2027, 1, 1)
+    assert by_key[("be_contract_falsifier", 1)].linked_names == ("BE", "GEV")
+    assert by_key[("ferc_pjm_miso_comments", 1)].effective_date == date(2027, 1, 15)
+    assert by_key[("taiwan_dec_monthly_sales", 1)].linked_names == (
+        "3037.TW",
+        "8046.TW",
+        "3189.TW",
+    )
+    assert by_key[("skc_absolics_glass_core_qual", 1)].effective_date == date(2026, 12, 31)
     allowed = etf_universe()
     assert "REMX" in allowed
     for row in rows:
@@ -178,6 +219,12 @@ def test_shipped_calendar_has_both_ga_ge_sb_versions_and_only_book_etfs():
         assert row.linked_etfs
         assert "/workspace" not in row.source_path
         assert (ROOT / row.source_path).is_file()
+    default_list = active_catalysts(rows, date(2026, 12, 6))
+    assert all(item.recorded_status != "held" for item in default_list)
+    with_held = active_catalysts(rows, date(2026, 12, 6), include_held=True)
+    held_ids = {item.catalyst_id for item in with_held if item.recorded_status == "held"}
+    assert "bls_nov_payrolls" in held_ids
+    assert "ferc_isone_er27_484" in held_ids
     before = {
         (item.catalyst_id, item.version)
         for item in active_catalysts(rows, date(2026, 11, 23))

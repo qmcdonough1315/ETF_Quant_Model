@@ -1,7 +1,7 @@
-catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path
-wknd,1,statutory_regulatory,Weekend effective date,2024-09-15,2024-09-13,held,,0,2,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv
-gap,1,statutory_regulatory,Missing print,2024-09-17,2024-09-12,held,,0,5,REMX;LIT,Antimony;Graphite,tests/fixtures/catalyst_event_study_catalysts.csv
-old,1,statutory_regulatory,Superseded version,2024-09-16,2024-09-13,superseded,old:2,0,3,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv
-old,2,statutory_regulatory,Later version,2024-09-19,2024-09-18,held,,1,1,LIT,Graphite,tests/fixtures/catalyst_event_study_catalysts.csv
-skip_cancel,1,statutory_regulatory,Cancelled,2024-09-16,2024-09-13,cancelled,,0,3,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv
-skip_blank,1,statutory_regulatory,No announcement,2024-09-16,,active,,0,,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv
+catalyst_id,version,kind,title,effective_date,announced_date,status,superseded_by,n_extensions,notice_days,linked_etfs,linked_names,source_path,outcome
+wknd,1,statutory_regulatory,Weekend effective date,2024-09-15,2024-09-13,held,,0,2,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv,
+gap,1,statutory_regulatory,Missing print,2024-09-17,2024-09-12,held,,0,5,REMX;LIT,Antimony;Graphite,tests/fixtures/catalyst_event_study_catalysts.csv,
+old,1,statutory_regulatory,Superseded version,2024-09-16,2024-09-13,superseded,old:2,0,3,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv,
+old,2,statutory_regulatory,Later version,2024-09-19,2024-09-18,held,,1,1,LIT,Graphite,tests/fixtures/catalyst_event_study_catalysts.csv,
+skip_cancel,1,statutory_regulatory,Cancelled,2024-09-16,2024-09-13,cancelled,,0,3,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv,
+skip_blank,1,statutory_regulatory,No announcement,2024-09-16,,active,,0,,REMX,Antimony,tests/fixtures/catalyst_event_study_catalysts.csv,

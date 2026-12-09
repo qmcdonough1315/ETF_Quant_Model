@@ -35,22 +35,29 @@ ASOF = date(2024, 9, 20)
 # Upcoming rows that were already on the calendar before the historical seeds.
 EXISTING_ROWS = (
     ("mofcom_ga_ge_sb", 1, date(2026, 11, 27), date(2026, 11, 19), "superseded", ("mofcom_ga_ge_sb", 2), 0, None, ("REMX",)),
-    ("bls_nov_payrolls", 1, date(2026, 12, 4), date(2026, 11, 29), "active", None, 0, None, ("SHY",)),
-    ("ferc_isone_er27_484", 1, date(2026, 12, 4), date(2026, 11, 27), "active", None, 0, None, ("GRID", "XLU")),
+    ("bls_nov_payrolls", 1, date(2026, 12, 4), date(2026, 11, 29), "held", None, 0, None, ("SHY",)),
+    ("ferc_isone_er27_484", 1, date(2026, 12, 4), date(2026, 11, 27), "held", None, 0, None, ("GRID", "XLU")),
     ("broadcom_fq4", 1, date(2026, 12, 9), date(2026, 11, 29), "active", None, 0, None, ("SMH", "SOXX", "XLK")),
     ("fomc_dec_2026", 1, date(2026, 12, 9), date(2026, 11, 29), "active", None, 0, None, ("SHY", "IEF")),
     ("ercot_batch_zero", 1, date(2026, 12, 10), date(2026, 11, 27), "active", None, 0, None, ("SRVR", "GRID")),
     ("bls_nov_cpi", 1, date(2026, 12, 10), date(2026, 11, 29), "active", None, 0, None, ("SHY", "IEF")),
+    ("oracle_fq2", 1, date(2026, 12, 14), date(2026, 12, 6), "active", None, 0, None, ("XLK",)),
     ("micron_fq1", 1, date(2026, 12, 17), date(2026, 11, 29), "active", None, 0, None, ("SMH", "SOXX")),
     ("puct_batch_zero", 1, date(2026, 12, 17), date(2026, 11, 27), "active", None, 0, None, ("SRVR", "GRID")),
     ("bea_gdp_q3_third", 1, date(2026, 12, 23), date(2026, 11, 29), "active", None, 0, None, ("IEF", "TLT")),
     ("doe_eo_14421", 1, date(2026, 12, 24), date(2026, 11, 27), "active", None, 0, None, ("GRID", "PAVE", "XLI")),
+    ("skc_absolics_glass_core_qual", 1, date(2026, 12, 31), date(2026, 12, 4), "active", None, 0, None, ("SMH",)),
+    ("spacex_tceq_construction", 1, date(2026, 12, 31), date(2026, 12, 4), "active", None, 0, None, ("XLU",)),
+    ("nittobo_tglass_fukushima_start", 1, date(2027, 1, 1), date(2026, 12, 4), "active", None, 0, None, ("SMH", "SOXX")),
     ("mofcom_rare_earth_no58", 1, date(2027, 1, 10), date(2026, 11, 27), "active", None, 0, None, ("REMX", "LIT")),
     ("pentagon_china_magnet_ban", 1, date(2027, 1, 10), date(2026, 11, 29), "active", None, 0, None, ("REMX",)),
+    ("taiwan_dec_monthly_sales", 1, date(2027, 1, 10), date(2026, 12, 6), "active", None, 0, None, ("SMH",)),
     ("texas_legislature", 1, date(2027, 1, 12), date(2026, 11, 27), "active", None, 0, None, ("SRVR",)),
+    ("ferc_pjm_miso_comments", 1, date(2027, 1, 15), date(2026, 12, 4), "active", None, 0, None, ("GRID", "XLU")),
     ("bis_ifr_comment", 1, date(2027, 1, 19), date(2026, 11, 19), "active", None, 0, None, ("SMH", "SOXX")),
     ("texas_inauguration", 1, date(2027, 1, 19), date(2026, 11, 27), "active", None, 0, None, ("SRVR",)),
     ("mofcom_ga_ge_sb", 2, date(2027, 1, 27), date(2026, 11, 24), "active", None, 1, 3, ("REMX",)),
+    ("be_contract_falsifier", 1, date(2027, 1, 31), date(2026, 12, 6), "active", None, 0, None, ("XLU", "XLI")),
     ("bis_ifr_90day_licence", 1, date(2027, 2, 17), date(2026, 11, 19), "active", None, 0, None, ("SMH", "SOXX")),
 )
 
@@ -116,6 +123,7 @@ def _catalyst(catalyst_id: str, effective: date, announced: date, *, status: str
         linked_etfs=("REMX",),
         linked_names=("X",),
         source_path="tests/fixtures/catalyst_event_study_catalysts.csv",
+        outcome="",
     )
 
 

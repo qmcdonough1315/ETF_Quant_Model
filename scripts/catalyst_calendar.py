@@ -8,6 +8,7 @@ until the extension was announced.
 
 Reads data/supply_shock/catalysts.csv. Does not call Supabase or a market-data
 vendor. Pass --csv to point at another file (tests use tests/fixtures/).
+Held rows are omitted unless --include-held.
 """
 
 from __future__ import annotations
@@ -42,13 +43,13 @@ COLUMNS = (
     "linked_etfs",
     "linked_names",
     "source_path",
+    "outcome",
 )
 
 KINDS = frozenset({"statutory_regulatory", "corporate_macro"})
 STATUSES = frozenset({"active", "superseded", "held", "extended", "cancelled"})
 # Open until a known successor replaces them. held/cancelled are not upcoming.
 OPEN_STATUSES = frozenset({"active", "extended"})
-CLOSED_STATUSES = frozenset({"held", "cancelled"})
 
 OUTPUT_COLUMNS = (
     "asof",
@@ -64,6 +65,7 @@ OUTPUT_COLUMNS = (
     "linked_names",
     "recorded_status",
     "title",
+    "outcome",
 )
 
 
@@ -82,6 +84,7 @@ class Catalyst:
     linked_etfs: tuple[str, ...]
     linked_names: tuple[str, ...]
     source_path: str
+    outcome: str
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,7 @@ class CatalystListing:
     bucket: str
     linked_etfs: tuple[str, ...]
     linked_names: tuple[str, ...]
+    outcome: str
 
 
 def etf_universe() -> frozenset[str]:
@@ -215,6 +219,7 @@ def load_catalysts(path: Path, *, universe: frozenset[str] | None = None) -> lis
                     linked_etfs=linked_etfs,
                     linked_names=_split_list(raw.get("linked_names") or ""),
                     source_path=(raw.get("source_path") or "").strip(),
+                    outcome=(raw.get("outcome") or "").strip(),
                 )
             )
     return rows
@@ -224,12 +229,15 @@ def _is_known(row: Catalyst, asof: date) -> bool:
     return row.announced_date is not None and row.announced_date <= asof
 
 
-def active_catalysts(rows: list[Catalyst], asof: date) -> list[CatalystListing]:
+def active_catalysts(
+    rows: list[Catalyst], asof: date, *, include_held: bool = False
+) -> list[CatalystListing]:
     """Catalysts in force on asof: announced by then, and not yet replaced or closed.
 
     Supersede rule: a row marked superseded (or an older version of the same
     catalyst) stays in force until the successor row's announced_date is on or
-    before asof. held and cancelled rows are never listed.
+    before asof. held rows are listed only when include_held is true. cancelled
+    rows are never listed.
     """
     if not isinstance(asof, date):
         raise TypeError("asof must be a datetime.date")
@@ -260,14 +268,18 @@ def active_catalysts(rows: list[Catalyst], asof: date) -> list[CatalystListing]:
     for row in rows:
         if not _is_known(row, asof):
             continue
-        if row.status in CLOSED_STATUSES:
+        if row.status == "cancelled":
             continue
-        if replaced_by_known_successor(row):
-            continue
-        if row.status == "superseded" and not successor_is_pending(row):
-            continue
-        if row.status not in OPEN_STATUSES and row.status != "superseded":
-            continue
+        if row.status == "held":
+            if not include_held:
+                continue
+        else:
+            if replaced_by_known_successor(row):
+                continue
+            if row.status == "superseded" and not successor_is_pending(row):
+                continue
+            if row.status not in OPEN_STATUSES and row.status != "superseded":
+                continue
         announced = row.announced_date
         if announced is None:
             continue
@@ -287,6 +299,7 @@ def active_catalysts(rows: list[Catalyst], asof: date) -> list[CatalystListing]:
                 bucket=bucket_for_days(days),
                 linked_etfs=row.linked_etfs,
                 linked_names=row.linked_names,
+                outcome=row.outcome,
             )
         )
     listings.sort(key=lambda item: (item.effective_date, item.catalyst_id, item.version))
@@ -313,6 +326,7 @@ def format_listings(listings: list[CatalystListing], asof: date) -> str:
                 ";".join(item.linked_names),
                 item.recorded_status,
                 item.title,
+                item.outcome,
             ]
         )
     return buffer.getvalue()
@@ -332,13 +346,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CSV,
         help=f"Catalyst file (default: {DEFAULT_CSV})",
     )
+    parser.add_argument(
+        "--include-held",
+        action="store_true",
+        help="Include rows with status held (hidden by default)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     args = _build_parser().parse_args(argv)
     rows = load_catalysts(args.csv)
-    listings = active_catalysts(rows, args.asof)
+    listings = active_catalysts(rows, args.asof, include_held=args.include_held)
     sys.stdout.write(format_listings(listings, args.asof))
 
 

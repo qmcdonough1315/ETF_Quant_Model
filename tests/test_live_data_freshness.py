@@ -75,6 +75,8 @@ def _macro_panel(
     monthly_cap = pd.Period(monthly_end, freq="M")
     daily_cap = pd.Period(daily_end, freq="M")
     for series_id, column in config.MACRO_FRED_SERIES.items():
+        # Any configured publication lag uses monthly_end (CPI/M2/INDPRO=2,
+        # STLFSI4=1). Lag-0 market series use daily_end.
         cap = monthly_cap if config.MACRO_PUBLICATION_LAG_MONTHS.get(series_id, 0) else daily_cap
         frame[column] = [0.01 if period <= cap else float("nan") for period in idx]
     frame.attrs["source"] = source
@@ -187,7 +189,9 @@ def test_staleness_uses_publish_schedule_not_flat_month_caps():
     assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-09", freq="M")
     fresh_factors = _panel("2026-09", ["Mkt_RF"], "live")
     stale_factors = _panel("2026-08", ["Mkt_RF"], "cache")
-    fresh_macro = _macro_panel("2026-09", daily_end="2026-11")
+    # monthly_end through Oct so STLFSI4 (lag 1) meets Nov expected; CPI lag-2
+    # only needs Sep and is also covered.
+    fresh_macro = _macro_panel("2026-10", daily_end="2026-11")
     stale_macro = _macro_panel("2026-08", daily_end="2026-11")
     assert data_staleness_records(fresh_factors, fresh_macro, asof, run_day) == []
     factor_rows = data_staleness_records(stale_factors, fresh_macro, asof, run_day)
@@ -195,7 +199,8 @@ def test_staleness_uses_publish_schedule_not_flat_month_caps():
     assert factor_rows[0]["data_type"] == "data_staleness"
     assert factor_rows[0]["value"] == pytest.approx(3.0)
     macro_rows = data_staleness_records(fresh_factors, stale_macro, asof, run_day)
-    assert macro_rows[0]["ticker_or_factor"] == "macro:CPIAUCSL"
+    # STLFSI4 lag 1 is farther behind expected than CPI lag 2 when both end in Aug.
+    assert macro_rows[0]["ticker_or_factor"] == "macro:STLFSI4"
     assert macro_rows[0]["value"] == pytest.approx(3.0)
 
 
@@ -488,7 +493,7 @@ def test_main_exits_when_macro_is_more_than_one_month_stale(monkeypatch, tmp_pat
         main()
     assert exc.value.code == 1
     output = capsys.readouterr().out
-    assert "data_staleness macro:CPIAUCSL" in output
+    assert "data_staleness macro:STLFSI4" in output
     assert not (tmp_path / "data" / "realism").exists()
 
 
@@ -521,7 +526,9 @@ def test_dec_2026_before_release_factors_through_september_are_fresh():
     assert asof == pd.Period("2026-12", freq="M")
     assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-09", freq="M")
     factors = _panel("2026-09", ["Mkt_RF"], "live")
-    macro = _macro_panel("2026-10", daily_end="2026-12")
+    # monthly_end through Nov so STLFSI4 (lag 1) meets expected Nov; CPI/M2/INDPRO
+    # may be ahead of live FRED in the fixture and still count as fresh.
+    macro = _macro_panel("2026-11", daily_end="2026-12")
     assert data_staleness_records(factors, macro, asof, run_day) == []
     assert warn_stale_factors(factors, asof, run_day) is False
 
@@ -530,7 +537,7 @@ def test_dec_2026_before_release_factors_through_september_are_fresh():
 def test_dec_2026_before_release_refuses_older_factor_months(end):
     asof = live_decision_asof(date(2026, 12, 6))
     factors = _panel(end, ["Mkt_RF"], "cache")
-    macro = _macro_panel("2026-10", daily_end="2026-12")
+    macro = _macro_panel("2026-11", daily_end="2026-12")
     rows = data_staleness_records(factors, macro, asof, "2026-12-06")
     assert [row["ticker_or_factor"] for row in rows] == ["factors:cache"]
 
@@ -540,10 +547,45 @@ def test_dec_2026_after_release_factors_through_september_are_stale():
     run_day = "2026-12-21"
     assert ken_french_expected_latest_month(asof, run_day) == pd.Period("2026-10", freq="M")
     factors = _panel("2026-09", ["Mkt_RF"], "live")
-    macro = _macro_panel("2026-10", daily_end="2026-12")
+    macro = _macro_panel("2026-11", daily_end="2026-12")
     rows = data_staleness_records(factors, macro, asof, run_day)
     assert rows[0]["ticker_or_factor"] == "factors:live"
     assert warn_stale_factors(factors, asof, run_day) is True
+
+
+def test_fetch_macro_keeps_partial_months_when_lag_series_are_nan(monkeypatch, tmp_path):
+    """Joint dropna must not hide Dec market prints when CPI/M2/INDPRO are still NaN."""
+    cache = tmp_path / "macro_partial.csv"
+    monkeypatch.setattr("modules.data_ingestion.MACRO_CACHE_PATH", str(cache))
+    _block_network(monkeypatch)
+
+    def _reader(*args, **kwargs):
+        idx = pd.bdate_range("2026-09-01", "2026-12-08")
+        frame = pd.DataFrame(index=idx)
+        for ticker in config.MACRO_FRED_SERIES:
+            if ticker in ("CPIAUCSL", "M2SL", "INDPRO"):
+                # Levels only through October; Nov/Dec stay NaN after pct_change.
+                frame[ticker] = [
+                    100.0 + i if stamp.month <= 10 else float("nan")
+                    for i, stamp in enumerate(idx)
+                ]
+            elif ticker == "STLFSI4":
+                frame[ticker] = [
+                    -0.5 if stamp.month <= 11 else float("nan") for stamp in idx
+                ]
+            else:
+                frame[ticker] = [10.0 + i * 0.01 for i in range(len(idx))]
+        return frame
+
+    monkeypatch.setattr("modules.data_ingestion.web.DataReader", _reader)
+    live = fetch_macro_indicators("2026-01-01")
+    assert live.index.max() == pd.Period("2026-12", freq="M")
+    assert pd.isna(live.loc[pd.Period("2026-12", freq="M"), "cpi_inflation"])
+    assert pd.notna(live.loc[pd.Period("2026-12", freq="M"), "vix"])
+
+    asof = live_decision_asof(date(2026, 12, 6))
+    factors = _panel("2026-09", ["Mkt_RF"], "live")
+    assert data_staleness_records(factors, live, asof, "2026-12-06") == []
 
 
 def test_attach_bond_factors_preserves_ken_french_source(monkeypatch):

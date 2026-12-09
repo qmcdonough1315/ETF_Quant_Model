@@ -26,6 +26,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+from modules.holdout_ledger import (
+    DEFAULT_LEDGER_PATH,
+    maybe_append_from_pack,
+)
 from modules.research_card import (
     build_card_envelope,
     metrics_payload,
@@ -371,6 +375,9 @@ def run_period_pack(
     with_tlh: bool = False,
     tax_scenario: Optional[str] = None,
     allow_mixed_pricing: bool = False,
+    holdout_note: str = "",
+    holdout_prs: Optional[str] = None,
+    holdout_ledger_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -469,6 +476,19 @@ def run_period_pack(
     (artifact_dir / "WALKFORWARD_REPORT.md").write_text(md)
     print(f"\nWrote {artifact_dir / 'period_matrix.json'}")
     print(f"Wrote {artifact_dir / 'WALKFORWARD_REPORT.md'}")
+    ledger_result = maybe_append_from_pack(
+        card,
+        periods,
+        ledger_path=holdout_ledger_path or DEFAULT_LEDGER_PATH,
+        pr_numbers=holdout_prs,
+        note=holdout_note,
+    )
+    if ledger_result is not None:
+        print(
+            f"HOLD_OUT usage log: appended run_id={card.get('run_id')} "
+            f"(running HOLD_OUT views={ledger_result['holdout_view_count']})"
+        )
+        print(f"Wrote {holdout_ledger_path or DEFAULT_LEDGER_PATH}")
     return card
 
 
@@ -541,6 +561,27 @@ def main() -> None:
             "federal_plus_state is an optional sensitivity label, not the hero default."
         ),
     )
+    parser.add_argument(
+        "--note",
+        default="",
+        help="Optional note stored on the HOLD_OUT usage ledger row when HOLD_OUT is in the pack.",
+    )
+    parser.add_argument(
+        "--prs",
+        default="",
+        help=(
+            "Comma-separated PR numbers associated with this HOLD_OUT view "
+            "(written to the hold-out usage ledger)."
+        ),
+    )
+    parser.add_argument(
+        "--holdout-ledger",
+        default=None,
+        help=(
+            "Override path for data/research_card/holdout_ledger.csv "
+            "(tests / local overrides)."
+        ),
+    )
     args = parser.parse_args()
     periods = [p.strip().upper() for p in args.periods.split(",") if p.strip()]
     run_period_pack(
@@ -556,6 +597,9 @@ def main() -> None:
         with_tlh=bool(args.with_tlh),
         tax_scenario=args.tax_scenario,
         allow_mixed_pricing=bool(args.allow_mixed_pricing),
+        holdout_note=str(args.note or ""),
+        holdout_prs=str(args.prs or "") or None,
+        holdout_ledger_path=Path(args.holdout_ledger) if args.holdout_ledger else None,
     )
 
 

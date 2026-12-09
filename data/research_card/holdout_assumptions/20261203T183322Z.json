@@ -1,0 +1,62 @@
+{
+  "assumptions": {
+    "book_mix_guideline_band_pp": 5.0,
+    "book_mix_mode": "vix_schedule",
+    "book_mix_vix_schedule": "hero_50pct_peak_vix_26",
+    "etf_capital_usd": 50000.0,
+    "etf_cost_bps_one_way": 5.0,
+    "etf_weight": 0.5,
+    "exit_confirmation": {
+      "calendar_step_months": 3,
+      "confirmation_cutoff": 0.55,
+      "cutoff_calibration": "covid_bear22_prior_not_hold_out",
+      "drawdown_threshold": -0.08,
+      "exit_rule": "signal_with_confirmation",
+      "forecast_only_n": 3,
+      "forecast_only_n_sensitivity": [
+        2
+      ],
+      "forecast_only_threshold": -0.01,
+      "forecast_only_threshold_sensitivity": [
+        -0.005
+      ],
+      "max_hold_months": 12,
+      "note": "Hero uses orthogonal confirmation (forecast never sufficient alone). Aggressive ablation uses forecast-only N consecutive expected 3M \u2264 \u22121% (default N=3). calendar_3m is legacy ablation.",
+      "trailing_months": 3,
+      "weights": {
+        "drawdown_gate": 0.25,
+        "forecast_weakness": 0.4,
+        "trailing_vs_voo": 0.35
+      }
+    },
+    "exit_rule": "signal_with_confirmation",
+    "headline_peer": "VOO_JEPI_50_50",
+    "note": "Allocator view is $100k ETF model + options book when IV history covers the window. Hero book mix follows the VIX knot schedule (50% options peak at VIX 26, \u00b15% guideline band). Hero exits use orthogonal confirmation (forecast weakness + trailing vs VOO + drawdown); forecast-only and calendar_3m are labeled ablations. Headline metrics are pre-tax by default (tax_model off); optional ETF-leg TLH uses federal-only rates (LT 23.8% / ST 40.8%) when --with-tlh is set \u2014 not legal or tax advice; options stay pre-tax in v1. Paper ops may still show $25k options sleeve + $25k margin reserve; research collapses reserve into the options book. No force-sell ETF to raise options weight; target vs realized mix is reported each rebalance window. Unused capacity earns the risk-free stub in the combined blend. When a period has no usable IV overlap, the combined book assumes 100% ETF sleeve (no invented IV). Hero TLH rates are federal-only (LT 23.8%, ST 40.8%). State add-on is tax_scenario=federal_plus_state only. Research tax assumptions only \u2014 not legal or tax advice. v1 after-tax applies to the ETF leg; options stay pre-tax.",
+    "options_book_includes_cash_reserve": true,
+    "options_book_usd": 50000.0,
+    "options_ivr_entry_min": 30.0,
+    "options_weight": 0.5,
+    "rebalance_step_months": 3,
+    "regime_gate": "strict",
+    "risk_free_rate": 0.03,
+    "survivorship_complete": false,
+    "tax_model": "off",
+    "tax_rates": {
+      "basis": "federal_only_effective",
+      "disclaimer": "Research tax assumptions only \u2014 not legal or tax advice. v1 after-tax applies to the ETF leg; options stay pre-tax.",
+      "federal_long_term": 0.238,
+      "federal_short_term": 0.408,
+      "long_term": 0.238,
+      "options_tax": "excluded_v1_pre_tax",
+      "scope": "etf_leg_only",
+      "short_term": 0.408,
+      "state_rate": null
+    },
+    "tax_scenario": "federal_only",
+    "total_capital_usd": 100000.0,
+    "weighting": "Target_Weight",
+    "with_tlh": false
+  },
+  "generated_at": "2026-12-03T18:33:22.264971+00:00",
+  "run_id": "20261203T183322Z"
+}

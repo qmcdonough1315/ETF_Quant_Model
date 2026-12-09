@@ -1,0 +1,19 @@
+{
+  "assumptions": {
+    "etf_capital_usd": 50000.0,
+    "etf_cost_bps_one_way": 5.0,
+    "etf_weight": 0.5,
+    "headline_peer": "VOO_JEPI_50_50",
+    "note": "Allocator view is $100k at 50/50 ETF model / options book when IV history covers the window. Paper ops may still show $25k options sleeve + $25k margin reserve; research collapses that reserve into the options book (collateral for bets). When a period has no usable IV overlap, the combined book assumes 100% ETF sleeve (no invented IV, no cash drag).",
+    "options_book_includes_cash_reserve": true,
+    "options_book_usd": 50000.0,
+    "options_weight": 0.5,
+    "rebalance_step_months": 3,
+    "risk_free_rate": 0.03,
+    "survivorship_complete": false,
+    "total_capital_usd": 100000.0,
+    "weighting": "Target_Weight"
+  },
+  "generated_at": "2026-12-02T23:23:23.084999+00:00",
+  "run_id": "20261202T232323Z"
+}

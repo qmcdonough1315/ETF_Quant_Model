@@ -1,14 +1,19 @@
-date,material,region,price,unit,currency,source,source_path
-2026-02-25,dysprosium_oxide,china,327,kg,USD,SMM,data/supply_shock/sources/material-price-quotes.md
-2026-08-11,tantalum_ingot,china,6650,kg,CNY,TrendForce,data/supply_shock/sources/material-price-quotes.md
-2026-10-30,dysprosium_oxide,ex_china,4100,kg,USD,Platts,data/supply_shock/sources/material-price-quotes.md
-2026-11-12,gallium,europe,3450,kg,USD,Benchmark,data/supply_shock/sources/material-price-quotes.md
-2026-11-16,germanium,china,30000,kg,CNY,SMM,data/supply_shock/sources/material-price-quotes.md
-2026-11-18,antimony,china,86000,t,CNY,CCMN,data/supply_shock/sources/material-price-quotes.md
-2026-11-19,copper,ex_china,12526,t,USD,Mining.com,data/supply_shock/sources/material-price-quotes.md
-2026-11-25,copper,ex_china,11682,t,USD,The Edge,data/supply_shock/sources/material-price-quotes.md
-2026-11-25,dysprosium_oxide,china,328,kg,USD,SMM,data/supply_shock/sources/material-price-quotes.md
-2026-11-26,dysprosium_oxide,china,1610,kg,CNY,SMM,data/supply_shock/sources/material-price-quotes.md
-2026-11-26,gallium,europe,3150,kg,USD,Benchmark,data/supply_shock/sources/material-price-quotes.md
-2026-11-26,germanium,europe,15500,kg,USD,Benchmark,data/supply_shock/sources/material-price-quotes.md
-2026-11-27,germanium,china,30666.67,kg,CNY,100ppi,data/supply_shock/sources/material-price-quotes.md
+date,material,region,price,price_low,price_high,unit,currency,series,grade,source,source_path
+2026-02-25,dysprosium_oxide,china,327,,,kg,USD,smm_fob,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-08-11,tantalum_ingot,china,6650,,,kg,CNY,trendforce_ingot,,TrendForce,data/supply_shock/sources/material-price-quotes.md
+2026-10-30,dysprosium_oxide,ex_china,4100,,,kg,USD,platts_cif_north_america,,Platts,data/supply_shock/sources/material-price-quotes.md
+2026-11-12,gallium,europe,3450,,,kg,USD,benchmark_cif_europe,99.99,Benchmark,data/supply_shock/sources/material-price-quotes.md
+2026-11-16,germanium,china,30000,,,kg,CNY,smm_ingot,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-11-18,antimony,china,86000,,,t,CNY,ccmn_domestic,,CCMN,data/supply_shock/sources/material-price-quotes.md
+2026-11-19,copper,ex_china,12526,,,t,USD,lme_settlement,,Mining.com,data/supply_shock/sources/material-price-quotes.md
+2026-11-25,copper,ex_china,11682,,,t,USD,lme_threemonth,,The Edge,data/supply_shock/sources/material-price-quotes.md
+2026-11-25,dysprosium_oxide,china,328,,,kg,USD,smm_fob,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-11-26,dysprosium_oxide,china,1610,,,kg,CNY,smm_domestic,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-11-26,gallium,europe,3150,,,kg,USD,benchmark_cif_europe,99.99,Benchmark,data/supply_shock/sources/material-price-quotes.md
+2026-11-26,germanium,europe,15500,,,kg,USD,benchmark_cif_europe,,Benchmark,data/supply_shock/sources/material-price-quotes.md
+2026-11-27,germanium,china,30666.67,,,kg,CNY,ppi_100,,100ppi,data/supply_shock/sources/material-price-quotes.md
+2026-12-02,dysprosium_oxide,china,326,,,kg,USD,smm_fob,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-12-02,dysprosium_oxide,china,1525000,1500000,1550000,t,CNY,smm_domestic,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-12-02,terbium_oxide,china,6540000,6500000,6580000,t,CNY,smm_domestic,,SMM,data/supply_shock/sources/material-price-quotes.md
+2026-12-02,germanium,ex_china,6125,,,kg,USD,komis_international,99.99,KOMIS,data/supply_shock/sources/material-price-quotes.md
+2026-12-03,tantalum_ore,china,200.5,198,203,lb,USD,smm_cif_china,30pct_ore,SMM,data/supply_shock/sources/material-price-quotes.md

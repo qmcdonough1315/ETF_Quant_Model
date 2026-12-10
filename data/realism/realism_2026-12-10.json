@@ -1,0 +1,166 @@
+{
+  "severity": "warn",
+  "horizon_months": 3,
+  "flags": [
+    {
+      "code": "vol_compression",
+      "severity": "warn",
+      "message": "Diversification ratio 2.25 (standalone 7.7% / book 3.4%) exceeds 2.00 \u2014 cov estimate may be over-compressing risk.",
+      "value": 2.248030037452513,
+      "threshold": 2.0,
+      "detail": {}
+    }
+  ],
+  "factor_notes": [
+    {
+      "code": "factor_forecast_ok:Mkt_RF",
+      "severity": "ok",
+      "message": "Mkt_RF 3M forecast -4.58% ~ p16% historically.",
+      "value": -0.045848151765015936,
+      "threshold": null,
+      "detail": {
+        "factor": "Mkt_RF",
+        "forecast": -0.045848151765015936,
+        "hist_p05": -0.12667532967000011,
+        "hist_p50": 0.02908947265999995,
+        "hist_p95": 0.1423609475407497,
+        "percentile": 0.16304347826086957
+      }
+    },
+    {
+      "code": "factor_forecast_ok:SMB",
+      "severity": "ok",
+      "message": "SMB 3M forecast -1.59% ~ p39% historically.",
+      "value": -0.015941662140402216,
+      "threshold": null,
+      "detail": {
+        "factor": "SMB",
+        "forecast": -0.015941662140402216,
+        "hist_p05": -0.07485075535895006,
+        "hist_p50": -0.0016749244315000245,
+        "hist_p95": 0.08869998167980016,
+        "percentile": 0.38858695652173914
+      }
+    },
+    {
+      "code": "factor_forecast_ok:HML",
+      "severity": "ok",
+      "message": "HML 3M forecast +2.59% ~ p67% historically.",
+      "value": 0.025886477683203485,
+      "threshold": null,
+      "detail": {
+        "factor": "HML",
+        "forecast": 0.025886477683203485,
+        "hist_p05": -0.08616192183135007,
+        "hist_p50": 0.0024527306780000036,
+        "hist_p95": 0.11589784389199982,
+        "percentile": 0.6739130434782609
+      }
+    },
+    {
+      "code": "factor_forecast_ok:RMW",
+      "severity": "ok",
+      "message": "RMW 3M forecast +1.51% ~ p59% historically.",
+      "value": 0.015114755822760772,
+      "threshold": null,
+      "detail": {
+        "factor": "RMW",
+        "forecast": 0.015114755822760772,
+        "hist_p05": -0.060388102247500096,
+        "hist_p50": 0.0070463502770000686,
+        "hist_p95": 0.09205367002550019,
+        "percentile": 0.5896739130434783
+      }
+    },
+    {
+      "code": "factor_forecast_ok:CMA",
+      "severity": "ok",
+      "message": "CMA 3M forecast +1.32% ~ p65% historically.",
+      "value": 0.013219665009319542,
+      "threshold": null,
+      "detail": {
+        "factor": "CMA",
+        "forecast": 0.013219665009319542,
+        "hist_p05": -0.04731204842740003,
+        "hist_p50": -0.002149949297999887,
+        "hist_p95": 0.07865486040259992,
+        "percentile": 0.6494565217391305
+      }
+    },
+    {
+      "code": "factor_forecast_ok:WML",
+      "severity": "ok",
+      "message": "WML 3M forecast -1.51% ~ p29% historically.",
+      "value": -0.015106710224564602,
+      "threshold": null,
+      "detail": {
+        "factor": "WML",
+        "forecast": -0.015106710224564602,
+        "hist_p05": -0.1257610128078,
+        "hist_p50": 0.014708475259999965,
+        "hist_p95": 0.1323474621448,
+        "percentile": 0.29347826086956524
+      }
+    }
+  ],
+  "meta": {
+    "extreme_names": [],
+    "untilted_factor_mu": -0.00720101566497729,
+    "tilted_factor_mu": -0.0037760395824662563,
+    "tilt_lift": 0.0034249760825110337,
+    "fade_tailwind_share": 0.09051784789731686,
+    "fade_tailwind_mu": 0.0034831185402210657,
+    "top_fade_channels": [
+      {
+        "Ticker": "CTA",
+        "Factor": "Mkt_RF",
+        "Beta": -0.26150983035177294,
+        "Forecast": -0.045848151765015936,
+        "Weighted_Contribution": 0.001438769086801397
+      },
+      {
+        "Ticker": "DIVB",
+        "Factor": "WML",
+        "Beta": -0.198637659213178,
+        "Forecast": -0.01888338778070575,
+        "Weighted_Contribution": 0.0004501142336128942
+      },
+      {
+        "Ticker": "BCI",
+        "Factor": "SMB",
+        "Beta": -0.21985725385569482,
+        "Forecast": -0.015941662140402216,
+        "Weighted_Contribution": 0.00042058680721009545
+      },
+      {
+        "Ticker": "FENY",
+        "Factor": "WML",
+        "Beta": -0.3642494251537506,
+        "Forecast": -0.01888338778070575,
+        "Weighted_Contribution": 0.00035885920455621686
+      },
+      {
+        "Ticker": "DFIV",
+        "Factor": "WML",
+        "Beta": -0.2800593525252391,
+        "Forecast": -0.01888338778070575,
+        "Weighted_Contribution": 0.00021035284941265588
+      }
+    ],
+    "spy_expected": -0.04152386100347368,
+    "horizon_return": 0.017880226674268505,
+    "horizon_vol": 0.03447336545166993,
+    "horizon_sharpe": 0.5186678596650437,
+    "annualized_sharpe_equivalent": 0.6070283396731015,
+    "annualized_return_simple": 0.07152090669707402,
+    "annualized_vol": 0.06894673090333986,
+    "weighted_standalone_vol": 0.07749716102743172,
+    "diversification_ratio": 2.248030037452513,
+    "spy_hist_p50": 0.035079114439961256,
+    "spy_hist_p90": 0.11092895751141194,
+    "spy_hist_p95": 0.13640448709925035,
+    "book_mu_vs_spy_hist_percentile": 0.39402173913043476
+  },
+  "n_warn": 1,
+  "n_fail": 0
+}

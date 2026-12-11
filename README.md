@@ -275,6 +275,7 @@ Prefer comparing **risk-adjusted** outcomes (Sharpe, drawdown behavior) and **im
 | `backtest_engine.py` / `run_walkforward_backtest.py` | Historical walk-forward |
 | `modules/research_knobs.py` | tune=False lockfile, frozen knobs, and the fitting hook |
 | `.github/workflows/weekly_run.yml` | Scheduled production run |
+| `sector_screen/` / `scripts/run_sector_screen.py` | Weekly SPDR sector RS / regime screen (report-only) |
 | `requirements.txt` | Pinned runtime dependencies (Python 3.12) |
 
 ---
@@ -344,6 +345,9 @@ PYTHONPATH=. python -m pytest tests/ -q
 
 # Paper book reconcile (model ↔ Supabase ↔ Alpaca)
 PYTHONPATH=. python3 scripts/reconcile_paper_book.py
+
+# Weekly SPDR sector screen, report-only (see sector_screen/README.md)
+PYTHONPATH=. python3 scripts/run_sector_screen.py --out-dir /workspace/markets/sectors/screen/
 ```
 
 Desk / ops: [`DESK_RUNBOOK.md`](DESK_RUNBOOK.md), [`OPTIONS_RISK_OPS.md`](OPTIONS_RISK_OPS.md).  

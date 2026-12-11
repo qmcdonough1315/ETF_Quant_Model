@@ -9,6 +9,9 @@ data/realism/
 # Local walk-forward research outputs
 artifacts/
 
+# Weekly sector screen outputs and download cache
+data/sector_screen/
+
 # macOS Finder metadata
 .DS_Store
 
